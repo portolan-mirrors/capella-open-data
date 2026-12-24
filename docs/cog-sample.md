@@ -1,6 +1,6 @@
 # COG check of the Capella GEO and GEC GeoTIFFs
 
-Run on 2026-12-24 by `tools/cog_sample.py` with rio-cogeo. 72 files, 2 per product type, imaging mode and year, seed 165. 0 of 72 pass `rio cogeo validate`.
+Run on 2026-12-24 by `tools/cog_sample.py` with rio-cogeo. 72 files, up to 2 per product type, imaging mode and year, seed 165. 0 of 72 pass `rio cogeo validate`.
 
 Errors reported, with the number of files that show each:
 
@@ -9,9 +9,9 @@ Errors reported, with the number of files that show each:
 | The offset of the first block of overview of index N should be after the one of the overview of index N | 72 |
 | The offset of the first block of the main resolution image should be after the one of the overview of index N | 3 |
 
-Block size and compression, from `gdalinfo`: 512x512, DEFLATE in 72 files. Files with internal overviews: 72.
+Block size and compression, from `gdalinfo`: 512x512, DEFLATE in 72 files. Files with internal overviews: 72 of 72.
 
-No file reports missing tiling, missing overviews, or an IFD after the image data. The only defect is the order of the overview blocks. A reader still gets any overview level with range requests.
+Every error is about the order of the data blocks: the validator wants the smallest overview stored first. No file reports missing tiling, missing overviews, or an IFD after the image data.
 
 | Product | Mode | Year | Item | Layout | Valid | Errors |
 |---|---|---|---|---|---|---|
