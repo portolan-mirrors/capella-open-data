@@ -39,6 +39,7 @@ It sets every collection's license to `CC-BY-4.0`. Upstream says
 | `catalog/` | yes | Root `catalog.json`, the root `AGENTS.md`, the logo, the collection thumbnails |
 | `tools/` | yes | The build: fetch, STAC, docs, indexes, thumbnails, COG check, publish |
 | `docs/` | yes | [Conformance notes](docs/conformance.md) and the [COG sample check](docs/cog-sample.md) |
+| `sync/state.json` | yes | The sync record: the upstream listing digest, and per year the items digest, `updated` and the archived index versions |
 | `sources/` | no | The upstream STAC and the bucket listing, from `tools/fetch_upstream.sh` |
 | `build/catalog/` | no | The published catalog: everything above, plus about 10,000 items, the collections, the generated READMEs, the indexes |
 
@@ -63,15 +64,20 @@ and look at each image. Then run `tools/build.py` and
 `tools/build_indexes.py` again, so the thumbnail checksums match the new
 bytes, and run the gates again. Commit the images.
 
-Publishing is by hand (see [AGENTS.md](AGENTS.md)). Source Cooperative
-credentials come from the `source-coop` CLI. The dry run uses the same
-interpreter, endpoint and credentials as the upload, so it lists what the
-upload will change:
+`tools/build.py` reads `sync/state.json`. A year whose items match the
+recorded digest keeps its recorded `updated`, so it rebuilds byte for byte.
+After a change to the build or the docs, publish it by hand. CI writes to
+the real bucket (`write_prefix` in `catalog.publish.yaml`) with the org OIDC
+role. A maintainer writes through the Source Cooperative gateway with
+`source-coop` CLI credentials. The dry run uses the same interpreter,
+endpoint and credentials as the upload, so it lists what the upload will
+change:
 
 ```bash
 (
   eval "$(~/.cargo/bin/source-coop creds --format env)"
-  export AWS_ENDPOINT_URL=https://data.source.coop
+  export PUBLISH_WRITE_PREFIX=s3://portolan-mirrors/capella-open-data
+  export PUBLISH_ENDPOINT_URL=https://data.source.coop
   env -u AWS_PROFILE $PY tools/publish.py              # dry run
   env -u AWS_PROFILE $PY tools/publish.py --confirm    # upload
 )
@@ -79,6 +85,61 @@ upload will change:
 
 The subshell keeps the Source Cooperative endpoint and credentials out of
 later commands, such as the next anonymous fetch from Capella's bucket.
+
+## How this mirror stays current
+
+Capella adds collects to the archive as it tasks them and states no
+schedule. The 2026 items reach December, and the newest product file was
+modified days before this mirror was built. So `.github/workflows/sync.yml`
+runs daily at 06:40 UTC, with no person or agent in the loop:
+
+1. **Probe.** `tools/sync.py probe` lists `stac/`, `data/` and
+   `capella-beta-imagery/` anonymously (about 35 LIST requests for about
+   34,000 objects) and hashes every key, ETag and size. When the hash equals
+   `upstream_digest` in `sync/state.json`, the run ends. It downloads nothing.
+2. **Prepare.** `tools/sync.py prepare` fetches the STAC and the listing and
+   builds. The build hashes each year's items and compares the hash with the
+   state, so it knows which years changed. For each changed year it
+   downloads the published `items.parquet`, checks it against the published
+   `file:checksum`, and stages it as `<year>/versions/<date>.parquet`. It
+   writes the new state and builds again, with the new `updated` and a
+   `version-<date>` archive asset for each staged index. Unchanged years
+   rebuild byte for byte.
+3. **Gate.** `tests/run_all.py`, the same gates as `ci.yml`.
+4. **Publish.** The job assumes the org role
+   `arn:aws:iam::939788573396:role/source-coop-portolan-mirrors` through
+   GitHub OIDC. It needs no repository secret. `tools/upload_data.py` uploads
+   the archives first. Then `tools/publish.py` uploads only the files whose
+   bytes changed, data before metadata. Archives are never overwritten.
+5. **Check.** `tests/test_queries.py --live` runs every documented query
+   against the bucket.
+6. **Commit.** A second job, with write access to the repository and no
+   cloud credentials, commits `sync/state.json` to `main`.
+
+A failed run opens the issue "Scheduled sync failed", or comments on it. Run
+the workflow by hand with `force` to rebuild without an upstream change, or
+with `dry_run` to see which years changed. Locally:
+
+```bash
+env -u AWS_PROFILE $PY tools/sync.py probe
+env -u AWS_PROFILE $PY tools/sync.py prepare --dry-run
+```
+
+Things the sync does not do:
+
+- It does not adapt the build to a new upstream shape. A new product type,
+  a malformed id, or a product type or imaging-mode view that disagrees with
+  the date view fails the build, so the run fails and opens the issue. A new
+  upstream view is ignored until a maintainer adds it to `tools/build.py`.
+- A year that disappears upstream stays published at its last version.
+- It does not re-render the thumbnails, which need chiitiler and a person to
+  look at them. Re-render them by hand when a year gains many collects.
+- If the commit job fails after a publish, the bucket is ahead of git. The
+  next prepare stops when it finds an archive it did not record. Commit the
+  `sync-state` artifact of the failed run, then rerun.
+- GitHub disables a schedule after 60 days without repository activity. A
+  sync commits only when the upstream listing moved, so a long upstream
+  pause can lapse the schedule. Re-enable it from the Actions tab.
 
 ## Checks
 
@@ -89,3 +150,4 @@ later commands, such as the next anonymous fetch from Capella's bucket.
   each push to `main`. It keeps one
   issue open while a query fails.
 - `links.yml` runs the Portolan link checker.
+- `sync.yml` keeps the mirror current (above).

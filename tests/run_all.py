@@ -16,6 +16,7 @@ TESTS = [
     "test_build.py",
     "test_build_indexes.py",
     "test_query_fences.py",
+    "test_sync.py",
     "test_links.py",
     "test_publish.py",
     "test_upload_data.py",

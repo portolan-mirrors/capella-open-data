@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -127,13 +128,16 @@ def write_footprints(cdir: Path, items: list[dict]) -> int:
             for poly, point in features:
                 fp.write(json.dumps(poly) + "\n")
                 fc.write(json.dumps(point) + "\n")
-        out = cdir / "footprints.pmtiles"
+        # tippecanoe records its command line in the archive metadata. Run it
+        # in the temp dir with relative paths, so the same items give the
+        # same bytes and an unchanged collection is not re-uploaded.
         subprocess.run([
-            "tippecanoe", "-q", "--force", "-o", str(out),
+            "tippecanoe", "-q", "--force", "-o", "footprints.pmtiles",
             "-Z0", "-z12", "-r1", "--no-feature-limit", "--no-tile-size-limit",
             "--no-simplification-of-shared-nodes", "--detect-shared-borders",
-            "-L", f"collects:{polys}", "-L", f"collect_centres:{points}",
-        ], check=True)
+            "-L", f"collects:{polys.name}", "-L", f"collect_centres:{points.name}",
+        ], check=True, cwd=tmp)
+        shutil.move(Path(tmp) / "footprints.pmtiles", cdir / "footprints.pmtiles")
     return len(features)
 
 

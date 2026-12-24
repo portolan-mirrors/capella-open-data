@@ -486,6 +486,19 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "collections say `proprietary` in their `license` field. Every "
         "collection here says `CC-BY-4.0`.",
         "",
+        "## How this mirror stays current",
+        "",
+        "A scheduled job checks Capella's bucket every day. When its listing "
+        "changed, the job rebuilds the catalog and republishes only the years "
+        "whose items changed. Each collection's `updated` is the time of the "
+        "sync that last changed its items. `capella:source_updated` is the "
+        "newest `LastModified` of its product files in Capella's bucket. "
+        "When a sync replaces a year's item index, the outgoing index stays "
+        "published under `versions/` and is listed as a `version-<date>` "
+        "asset with the role `archive`. The thumbnails are rendered by a "
+        "maintainer and can lag a sync by a few collects. The [source "
+        "repository](" + cfg.REPO_URL + ") explains the job.",
+        "",
         "## Provenance and contact",
         "",
         f"Mirrored from the [Capella Space Open Data STAC]({cfg.UPSTREAM_STAC_ROOT})"

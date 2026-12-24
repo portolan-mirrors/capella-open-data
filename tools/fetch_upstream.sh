@@ -24,6 +24,9 @@ aws s3 sync --no-sign-request --only-show-errors --delete \
 
 # Most products are under data/. The colorized subaperture (CSI) items point
 # at capella-beta-imagery/.
+# TZ=UTC: aws s3 ls prints LastModified in local time, and tools/build.py
+# reads it as UTC.
+export TZ=UTC
 for prefix in data capella-beta-imagery; do
   aws s3 ls --no-sign-request --recursive "$BUCKET/$prefix/"
 done > "$OUT/data-listing.txt.tmp"

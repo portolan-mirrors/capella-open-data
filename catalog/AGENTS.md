@@ -94,6 +94,11 @@ with rasterio.open(href) as src:
 - **CSI.** Some colorized subaperture items keep their files under
   `capella-beta-imagery/` and others under `data/`. Take the path from the
   asset href.
+- **The archive grows.** A daily sync adds new collects. Do not hard-code
+  counts or the list of years: read the child links of `catalog.json`. The
+  `items` asset of each collection is the current index. A `version-<date>`
+  asset (role `archive`) is an earlier index that a sync replaced. Use it to
+  reproduce an older result.
 - **No checksums on product files.** `file:size` comes from the bucket
   listing. The mirror computes no checksum for the product files, because it
   does not download them.

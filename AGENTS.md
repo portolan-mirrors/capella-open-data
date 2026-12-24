@@ -39,12 +39,17 @@ the cloud-optimized media type.
 
 ### Publishing
 
-Publishing is by hand. No workflow publishes, because CI has no write
-credentials for the bucket. After a change merges to `main`, a maintainer
-runs the steps in `README.md` (fetch, build, build_indexes, gates, then
-`tools/publish.py --confirm` with Source Cooperative credentials). This
-catalog uses `tools/publish.py`, never `portolan push`. Publishing never
-deletes. Remove a stale object from the bucket by hand.
+Two paths publish, and both use `tools/publish.py`, never `portolan push`.
+The daily `sync.yml` workflow republishes what changed upstream, with the org
+OIDC role (`README.md`, "How this mirror stays current"). A change to the
+build, the docs or the thumbnails is published by hand after it merges to
+`main`: the steps are in `README.md`, with `source-coop` CLI credentials and
+`PUBLISH_WRITE_PREFIX`/`PUBLISH_ENDPOINT_URL` pointing at the gateway.
+Publishing never deletes. Remove a stale object from the bucket by hand.
+
+`sync/state.json` is written only by `tools/sync.py`. Do not edit it by
+hand: its digests decide which years republish, and its version list must
+match the archives under `<year>/versions/`, which are never overwritten.
 
 ### The conformance allow-list
 

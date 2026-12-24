@@ -1,0 +1,41 @@
+{
+  "collections": {
+    "capella-sar-2021": {
+      "items": 590,
+      "items_digest": "d6a109b1d17e7da7b95cc3dd495f35ded64925dd25b160463d93edefd9283fe4",
+      "updated": "2026-12-24T17:05:08Z",
+      "versions": []
+    },
+    "capella-sar-2022": {
+      "items": 507,
+      "items_digest": "65188655f10e9329ea21ee0128a8be4a99cf1df36429f0e6623ac5441e5a84e8",
+      "updated": "2026-12-24T17:05:08Z",
+      "versions": []
+    },
+    "capella-sar-2023": {
+      "items": 536,
+      "items_digest": "d690a851ea10738277d6518f0024fdec627282a6b9f57950fdd90f9239d2cb60",
+      "updated": "2026-12-24T17:05:08Z",
+      "versions": []
+    },
+    "capella-sar-2024": {
+      "items": 5339,
+      "items_digest": "7793f4c5af9e763867a697f30e4da8c9aed84a910e44185269300d1d0dbd4b3e",
+      "updated": "2026-12-24T17:05:08Z",
+      "versions": []
+    },
+    "capella-sar-2025": {
+      "items": 2326,
+      "items_digest": "ae1e4c01eefc7eb1529759387f2597ea7ac4057621edc6b6bf4ce4cf27ac4eee",
+      "updated": "2026-12-24T17:05:08Z",
+      "versions": []
+    },
+    "capella-sar-2026": {
+      "items": 701,
+      "items_digest": "200207a3fb0a56fe0439a9c7b112252c5e53e89b2c26fd465782089bf8b65394",
+      "updated": "2026-12-24T17:05:08Z",
+      "versions": []
+    }
+  },
+  "upstream_digest": "c0b1f72003f8da44492fc5987b9b29256e2883e1c51f6dc8d1dc49e36fc23831"
+}

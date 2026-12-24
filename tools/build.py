@@ -26,6 +26,7 @@ Stdlib only, so CI runs it without installing anything.
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 import re
 import shutil
@@ -44,6 +45,11 @@ LISTING = ROOT / "sources" / "data-listing.txt"
 FETCHED = ROOT / "sources" / "fetched_at.txt"
 TRACKED = ROOT / "catalog"
 OUT = ROOT / "build" / "catalog"
+# The sync record, tracked in git and written by tools/sync.py: per
+# collection, the digest of the items last published, when that version was
+# made, and the archived earlier versions of its item index.
+STATE = ROOT / "sync" / "state.json"
+CHANGES = ROOT / "build" / "sync-collections.json"
 
 DATE_VIEW = "capella-open-data-by-datetime"
 FULL_VIEWS = ("capella-open-data-by-product-type",
@@ -182,8 +188,14 @@ def read_views(ids: set[str]) -> tuple[dict, dict]:
     return notes, counts
 
 
+MTIMES: dict[str, str] = {}
+
+
 def read_listing() -> tuple[dict[str, int], set[str]]:
-    """Object sizes under data/, and the names of the TileDB arrays."""
+    """Object sizes under data/, and the names of the TileDB arrays.
+
+    Also fills MTIMES with each object's LastModified (UTC; fetch_upstream.sh
+    lists with TZ=UTC), the source's own edit date."""
     sizes: dict[str, int] = {}
     tiledb: set[str] = set()
     for line in LISTING.read_text().splitlines():
@@ -192,6 +204,7 @@ def read_listing() -> tuple[dict[str, int], set[str]]:
             continue
         key = parts[3]
         sizes[key] = int(parts[2])
+        MTIMES[key] = f"{parts[0]}T{parts[1]}Z"
         m = re.match(r"data/tiledb/([^/]+)/", key)
         if m:
             tiledb.add(m.group(1))
@@ -477,7 +490,46 @@ def merge_links(existing: list[dict], generated: list[dict]) -> list[dict]:
     return kept + generated
 
 
-def build_collection(year: str, items: list[dict], updated: str) -> dict:
+def items_digest(items: list[dict]) -> str:
+    """sha256 over the canonical JSON of the items, in id order. Equal
+    digests mean the collection's published items did not change."""
+    h = hashlib.sha256()
+    for it in sorted(items, key=lambda i: i["id"]):
+        h.update(json.dumps(it, sort_keys=True, separators=(",", ":")).encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def source_updated(items: list[dict]) -> str | None:
+    """The newest LastModified of the collection's product files."""
+    times = [MTIMES[k] for it in items for a in it["assets"].values()
+             if (k := https_key(a["href"])) in MTIMES]
+    return max(times) if times else None
+
+
+def version_assets(cid: str, versions: list[dict]) -> dict:
+    """One archive asset per earlier version of the item index."""
+    out = {}
+    for v in versions:
+        label = v["label"]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(-\d+)?", label):
+            fail(f"{STATE}: {cid} version label {label!r} is not a date")
+        out[f"version-{label}"] = {
+            "href": f"{cfg.PUBLIC_BASE}/{cid}/versions/{label}.parquet",
+            "type": "application/vnd.apache.parquet",
+            "title": f"Item index, version {label}",
+            "description": f"The item index as published from {label} until "
+                           f"{v['replaced']}, when a sync replaced it. It never "
+                           "changes. `items` is the current version.",
+            "roles": ["archive"],
+            "file:size": int(v["file:size"]),
+            "file:checksum": v["file:checksum"],
+        }
+    return out
+
+
+def build_collection(year: str, items: list[dict], updated: str,
+                     versions: list[dict] | None = None) -> dict:
     cid = cfg.collection_id(year)
     meta = cfg.YEARS.get(year, {})
     links = [
@@ -541,6 +593,7 @@ def build_collection(year: str, items: list[dict], updated: str) -> dict:
             "roles": roles,
         }
 
+    assets.update(version_assets(cid, versions or []))
     exts = [cfg.PORTOLAN_SCHEMA, cfg.WEB_MAP_LINKS_EXT, cfg.SAR_EXT,
             cfg.SAT_EXT, cfg.VIEW_EXT]
     return {
@@ -559,6 +612,7 @@ def build_collection(year: str, items: list[dict], updated: str) -> dict:
         "assets": assets,
         "links": links,
         "updated": updated,
+        "capella:source_updated": source_updated(items),
     }
 
 
@@ -566,6 +620,7 @@ def main() -> int:
     if not SRC.is_dir():
         fail(f"{SRC} is missing; run tools/fetch_upstream.sh")
     fetched = FETCHED.read_text().strip() if FETCHED.exists() else None
+    state = load(STATE) if STATE.exists() else {"collections": {}}
     updated = fetched or datetime.now(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
 
@@ -615,20 +670,34 @@ def main() -> int:
     counts["tiledb arrays linked"] = len(tiledb & set(raw))
     counts["tiledb arrays with no item"] = len(orphans)
     counts["asset hrefs with no object"] = len(missing)
-    counts["fetched_at"] = fetched
 
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(TRACKED, OUT, ignore=shutil.ignore_patterns(".gitkeep"))
 
     years = sorted(by_year)
+    # A collection whose items did not change keeps the `updated` of the
+    # version that published them, so its files rebuild byte for byte and a
+    # sync re-uploads nothing for it.
+    changes = {}
+    for year in years:
+        cid = cfg.collection_id(year)
+        prev = state["collections"].get(cid, {})
+        digest = items_digest(by_year[year])
+        same = prev.get("items_digest") == digest
+        changes[cid] = {"items_digest": digest, "changed": not same,
+                        "updated": prev["updated"] if same else updated,
+                        "items": len(by_year[year])}
+    root_updated = max(c["updated"] for c in changes.values())
+    counts["fetched_at"] = root_updated
     for year in years:
         items = by_year[year]
         cid = cfg.collection_id(year)
         cdir = OUT / cid
         for it in items:
             write_json(cdir / it["id"] / f"{it['id']}.json", it)
-        coll = build_collection(year, items, updated)
+        coll = build_collection(year, items, changes[cid]["updated"],
+                                state["collections"].get(cid, {}).get("versions"))
         write_json(cdir / "collection.json", coll)
         (cdir / "README.md").write_text(
             docs.collection_readme(year, coll, items), encoding="utf-8")
@@ -642,7 +711,7 @@ def main() -> int:
            for y in years]
     root["links"] = [x for x in root["links"] if x["rel"] != "child"]
     root["links"] = merge_links(root["links"], nav_links("catalog.json")) + gen
-    root["updated"] = updated
+    root["updated"] = root_updated
     write_json(OUT / "catalog.json", root)
     all_items = [it for y in years for it in by_year[y]]
     (OUT / "README.md").write_text(
@@ -652,6 +721,7 @@ def main() -> int:
         y: len(by_year[y]) for y in years}, "missing_assets": missing,
         "tiledb_orphans": orphans}
     write_json(ROOT / "build" / "build-report.json", report)
+    write_json(CHANGES, changes)
     print(json.dumps({"items": len(all_items), **report["items_per_year"],
                       "missing assets": len(missing),
                       "tiledb orphans": len(orphans)}))
