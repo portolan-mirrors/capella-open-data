@@ -21,11 +21,15 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pyarrow.parquet as pq
 from stac_geoparquet.arrow import parse_stac_items_to_arrow, to_parquet
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import site_config as cfg  # noqa: E402
 OUT = ROOT / "build" / "catalog"
 
 # The footprint of a collect comes from its most ground-true product.
@@ -41,9 +45,30 @@ def load_items(cdir: Path) -> list[dict]:
     return items
 
 
+def absolute_links(item: dict, cid: str) -> dict:
+    """A copy of the item whose relative links resolve from anywhere.
+
+    The item JSON keeps relative links. A row of items.parquet sits one level
+    higher, so a relative link there would resolve to the wrong document.
+    The row gets absolute links built from the item's published URL, plus a
+    self link to that URL.
+    """
+    base = f"{cfg.PUBLIC_BASE}/{cid}/{item['id']}/{item['id']}.json"
+    out = dict(item)
+    links = []
+    for link in item["links"]:
+        link = dict(link)
+        if "://" not in link["href"]:
+            link["href"] = urljoin(base, link["href"])
+        links.append(link)
+    links.insert(0, {"rel": "self", "href": base, "type": "application/geo+json"})
+    out["links"] = links
+    return out
+
+
 def write_items_parquet(cdir: Path, items: list[dict]) -> None:
     out = cdir / "items.parquet"
-    table = parse_stac_items_to_arrow(items)
+    table = parse_stac_items_to_arrow([absolute_links(i, cdir.name) for i in items])
     to_parquet(table, out)
     rows = pq.ParquetFile(out).metadata.num_rows
     if rows != len(items):
@@ -56,38 +81,52 @@ def centroid(geom: dict) -> list[float]:
             sum(p[1] for p in ring) / len(ring)]
 
 
-def write_footprints(cdir: Path, items: list[dict]) -> int:
+def collect_features(items: list[dict]) -> list[tuple[dict, dict]]:
+    """One (polygon, centre point) feature pair per collect, sorted by id.
+
+    The footprint comes from the collect's most ground-true product
+    (FOOTPRINT_PREFERENCE), so the polygon is a projected product's when the
+    collect has one.
+    """
     by_collect: dict[str, list[dict]] = {}
     for it in items:
         by_collect.setdefault(it["properties"]["capella:collect_id"], []).append(it)
+    out = []
+    for cid, group in sorted(by_collect.items()):
+        rep = min(group, key=lambda i: FOOTPRINT_PREFERENCE.index(
+            i["properties"]["sar:product_type"]))
+        p = rep["properties"]
+        props = {
+            "collect_id": cid,
+            "instrument_mode": p["sar:instrument_mode"],
+            "collection_type": p.get("capella:collection_type"),
+            "orbit_state": p.get("sat:orbit_state"),
+            "incidence_angle": p.get("view:incidence_angle"),
+            "polarization": p["sar:polarizations"][0],
+            "platform": p["platform"],
+            "datetime": p["datetime"],
+            "products": ",".join(sorted(
+                i["properties"]["sar:product_type"] for i in group)),
+            "use_cases": ",".join(p["capella:use_cases"]),
+            "footprint_from": rep["id"],
+        }
+        out.append((
+            {"type": "Feature", "properties": props, "geometry": rep["geometry"]},
+            {"type": "Feature", "properties": props,
+             "geometry": {"type": "Point", "coordinates": centroid(rep["geometry"])}},
+        ))
+    return out
+
+
+def write_footprints(cdir: Path, items: list[dict]) -> int:
+    features = collect_features(items)
     with tempfile.TemporaryDirectory() as tmp:
         polys = Path(tmp) / "collects.geojsonl"
         points = Path(tmp) / "centres.geojsonl"
         with polys.open("w") as fp, points.open("w") as fc:
-            for cid, group in sorted(by_collect.items()):
-                group.sort(key=lambda i: FOOTPRINT_PREFERENCE.index(
-                    i["properties"]["sar:product_type"]))
-                rep = group[0]
-                p = rep["properties"]
-                props = {
-                    "collect_id": cid,
-                    "instrument_mode": p["sar:instrument_mode"],
-                    "collection_type": p.get("capella:collection_type"),
-                    "orbit_state": p.get("sat:orbit_state"),
-                    "incidence_angle": p.get("view:incidence_angle"),
-                    "polarization": p["sar:polarizations"][0],
-                    "platform": p["platform"],
-                    "datetime": p["datetime"],
-                    "products": ",".join(sorted(
-                        i["properties"]["sar:product_type"] for i in group)),
-                    "use_cases": ",".join(p["capella:use_cases"]),
-                    "footprint_from": rep["id"],
-                }
-                fp.write(json.dumps({"type": "Feature", "properties": props,
-                                     "geometry": rep["geometry"]}) + "\n")
-                fc.write(json.dumps({"type": "Feature", "properties": props,
-                                     "geometry": {"type": "Point",
-                                                  "coordinates": centroid(rep["geometry"])}}) + "\n")
+            for poly, point in features:
+                fp.write(json.dumps(poly) + "\n")
+                fc.write(json.dumps(point) + "\n")
         out = cdir / "footprints.pmtiles"
         subprocess.run([
             "tippecanoe", "-q", "--force", "-o", str(out),
@@ -95,7 +134,7 @@ def write_footprints(cdir: Path, items: list[dict]) -> int:
             "--no-simplification-of-shared-nodes", "--detect-shared-borders",
             "-L", f"collects:{polys}", "-L", f"collect_centres:{points}",
         ], check=True)
-    return len(by_collect)
+    return len(features)
 
 
 def stamp_assets(cdir: Path) -> None:
@@ -120,9 +159,8 @@ def stamp_assets(cdir: Path) -> None:
         data = f.read_bytes()
         asset["file:size"] = len(data)
         asset["file:checksum"] = "1220" + hashlib.sha256(data).hexdigest()
-    if "https://stac-extensions.github.io/file/v2.1.0/schema.json" not in coll["stac_extensions"]:
-        coll["stac_extensions"].append(
-            "https://stac-extensions.github.io/file/v2.1.0/schema.json")
+    if cfg.FILE_EXT not in coll["stac_extensions"]:
+        coll["stac_extensions"].append(cfg.FILE_EXT)
     path.write_text(json.dumps(coll, indent=2, ensure_ascii=False) + "\n")
 
 

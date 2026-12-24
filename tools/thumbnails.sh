@@ -17,15 +17,16 @@ SKILL="${SKILL:-$HOME/.claude/plugins/cache/portolan-skills/portolan/0.6.0/skill
 export PORT="${PORT:-13631}"
 export WORK="${WORK:-$ROOT/build/thumbs}"
 
-# The collects are scattered over the world, so every year uses the same
-# full-world 3:2 frame (Strategy A). frame.py on each collection bbox gives
-# the whole world clamped at the poles; this frame drops Antarctica, where
-# no collect lies.
-BBOX="-180,-60,180,82.5"
-
+# Strategy A: frame each collection's whole extent. The collects are
+# scattered over the world, so frame.py clamps most frames to the world width.
 for dir in "$ROOT"/build/catalog/capella-sar-*/; do
   cid=$(basename "$dir")
-  bash "$SKILL/scripts/render_one.sh" "$dir" "$BBOX" png 1024
+  bbox=$(python3 "$SKILL/scripts/read_collection.py" "$dir" \
+    | python3 -c "import json,sys; print(json.load(sys.stdin)['bbox'])")
+  frame=$(python3 "$SKILL/scripts/frame.py" --bbox "$bbox" --size 1024 \
+    | python3 -c "import json,sys; print(json.load(sys.stdin)['bbox'])")
+  echo "$cid frame $frame"
+  bash "$SKILL/scripts/render_one.sh" "$dir" "$frame" png 1024
   mkdir -p "$ROOT/catalog/$cid"
   cp "$dir/thumbnail.png" "$ROOT/catalog/$cid/thumbnail.png"
 done
