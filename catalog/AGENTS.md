@@ -72,8 +72,9 @@ One row per item. Property columns keep their STAC names.
   `coalesce(assets."HH".href, assets."VV".href)`.
 - **Mixed geometry.** GEO, GEC and CSI items give their CRS in `proj:code`.
   Most codes are WGS 84 UTM zones, but not all: some polar scenes use UPS
-  South (`EPSG:32761`), a few items say `EPSG:6326` (geographic WGS 84, in
-  degrees, not a projection), and a few have no `proj:code`. Each year's
+  South (`EPSG:32761`), a few items say `EPSG:6326` (the WGS 84 datum
+  ensemble, which does not say how the raster is projected: read the
+  GeoTIFF's own CRS), and a few have no `proj:code`. Each year's
   agent guide lists them. SLC, SICD, SIDD
   and CPHD items have no `proj:code`. Their footprint is approximate. Read
   the product file's own metadata for its geometry.

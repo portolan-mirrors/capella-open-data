@@ -99,7 +99,12 @@ def claim_check(source: str, keys: dict[str, str], values: dict[str, str],
     sel = ", ".join(f"{e} AS {a}" for a, e in [*keys.items(), *values.items()])
 
     def lit(v):
-        return str(v) if isinstance(v, int) else "'" + str(v).replace("'", "''") + "'"
+        if isinstance(v, int):
+            return str(v)
+        # Upstream text must not close the comment or start a new line.
+        if "--" in str(v) or "\n" in str(v) or "\r" in str(v):
+            raise SystemExit(f"build failed: upstream value {v!r} cannot go in a claim check")
+        return "'" + str(v).replace("'", "''") + "'"
     rows = ", ".join("(" + ", ".join(lit(v) for v in row) + ")" for row in expected)
     cols = ", ".join(f"e_{a}" for a in [*keys, *values])
     on = " AND ".join(f"t.{a} = e.e_{a}" for a in keys) or "true"
@@ -145,6 +150,18 @@ def collection_description(year: str, items: list[dict], meta: dict) -> str:
     return text
 
 
+def collect_start(members: list[dict]) -> str:
+    """The earliest start of the collect's products: start_datetime, or
+    datetime where an item has none. tools/build.py titles and orders
+    collects with this too."""
+    return min(m["properties"].get("start_datetime") or m["properties"]["datetime"]
+               for m in members)
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
 def collect_readme(cid: str, collect: str, sub: dict, members: list[dict]) -> str:
     """A short README for one collect's subcatalog: what was acquired and
     which products exist, all from the items."""
@@ -157,7 +174,7 @@ def collect_readme(cid: str, collect: str, sub: dict, members: list[dict]) -> st
                      ",".join(mp["sar:polarizations"]),
                      f"{data.get('file:size', 0) / 1e6:,.1f} MB"])
     facts = [
-        ["Start", min(m["properties"]["datetime"] for m in members)],
+        ["Start", collect_start(members)],
         ["Imaging mode", p["sar:instrument_mode"].replace("_", " ")],
         ["Collection type", md(p.get("capella:collection_type") or "not given")],
         ["Satellite", md(p["platform"])],
@@ -173,7 +190,7 @@ def collect_readme(cid: str, collect: str, sub: dict, members: list[dict]) -> st
     return "\n".join([
         f"# {md(sub['title'])}", "",
         f"One Capella acquisition, `capella:collect_id` = `{collect}`, and "
-        f"the {len(members)} products made from it. Part of the "
+        f"the {plural(len(members), 'product')} made from it. Part of the "
         f"[{cfg.collection_title(cid[-4:])}](../README.md) collection.", "",
         table(["Field", "Value"], facts), "",
         table(["Item", "Product", "Polarization", "Product file"], rows), "",
@@ -184,7 +201,9 @@ def collect_readme(cid: str, collect: str, sub: dict, members: list[dict]) -> st
 def collect_agents(cid: str, collect: str, members: list[dict]) -> str:
     return "\n".join([
         f"# AGENTS.md: collect {collect}", "",
-        f"The {len(members)} items here are products of one acquisition. "
+        f"The {plural(len(members), 'item')} here "
+        + ("is a product" if len(members) == 1 else "are products")
+        + " of one acquisition. "
         "Query them through the collection's item index, not one by one:", "",
         "```sql",
         "SELECT id, \"sar:product_type\", \"sar:polarizations\"",
@@ -201,7 +220,8 @@ def has_tiledb(item: dict) -> bool:
 
 # Names of the non-UTM codes that occur, from the EPSG registry.
 CRS_NAMES = {
-    "EPSG:6326": "geographic WGS 84 ensemble, degrees, not a projection",
+    "EPSG:6326": "the WGS 84 datum ensemble, not a usable raster CRS; read "
+                 "the GeoTIFF's own CRS",
     "EPSG:4326": "geographic WGS 84, degrees",
     "EPSG:32661": "UPS North",
     "EPSG:32761": "UPS South",
@@ -223,6 +243,22 @@ def month_table(items: list[dict]) -> str:
         by[m][1] += 1
     return table(["Month", "Collects", "Items"],
                  [[m, len(c), n] for m, (c, n) in sorted(by.items())])
+
+
+def month_rows(items: list[dict]) -> list[tuple]:
+    by = collections.defaultdict(lambda: [set(), 0])
+    for i in items:
+        m = i["properties"]["datetime"][:7]
+        by[m][0].add(i["properties"]["capella:collect_id"])
+        by[m][1] += 1
+    return [(m, len(c), n) for m, (c, n) in sorted(by.items())]
+
+
+def by_key(items: list[dict], key: str) -> dict[str, set]:
+    by = collections.defaultdict(set)
+    for i in items:
+        by[i["properties"][key]].add(i["properties"]["capella:collect_id"])
+    return dict(sorted(by.items()))
 
 
 def platform_table(items: list[dict]) -> str:
@@ -300,10 +336,18 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
         "Collects per month:",
         "",
         month_table(items),
+        claim_check(f"read_parquet('{items_url(cid)}')",
+                    {"month": "strftime(datetime AT TIME ZONE 'UTC', '%Y-%m')"},
+                    {"collects": 'count(DISTINCT "capella:collect_id")::INT',
+                     "items": "count(*)::INT"},
+                    month_rows(items)),
         "",
         "Collects per satellite:",
         "",
         platform_table(items),
+        claim_check(f"read_parquet('{items_url(cid)}')", {"platform": "platform"},
+                    {"collects": 'count(DISTINCT "capella:collect_id")::INT'},
+                    [(p, len(c)) for p, c in by_key(items, "platform").items()]),
         "",
         f"The five largest GEO scenes of {year} by ground area, from "
         "`capella:image_length` and `capella:image_width`. Upstream gives no "
@@ -316,13 +360,21 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
         "two):",
         "",
         use_case_table(items),
+        claim_check(f"(SELECT unnest(\"capella:use_cases\") AS u FROM read_parquet('{items_url(cid)}'))",
+                    {"use_case": "u"}, {"items": "count(*)::INT"},
+                    sorted(collections.Counter(
+                        u for i in items for u in i["properties"]["capella:use_cases"]).items())),
         "",
     ]
     if stacks:
         lines += [f"## InSAR stacks in {year}", "",
                   "Repeat collects over one site, from the upstream InSAR use "
                   "case (`capella:insar_stack`):", "",
-                  table(["Stack", "Collects"], [[md(k), n] for k, n in stacks]), ""]
+                  table(["Stack", "Collects"], [[md(k), n] for k, n in stacks]),
+                  claim_check(f"read_parquet('{items_url(cid)}') WHERE \"capella:insar_stack\" IS NOT NULL",
+                              {"stack": '"capella:insar_stack"'},
+                              {"collects": 'count(DISTINCT "capella:collect_id")::INT'}, stacks),
+                  ""]
     if contest:
         lines += ["## IEEE GRSS 2026 data contest", "",
                   f"{len(contest):,} collects of {year} are in the "
@@ -338,7 +390,11 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
                   "this mirror does not check them against a list of "
                   "capitals. One label can cover two places of the same name; "
                   "tell those apart by footprint. The most collected labels:", "",
-                  table(["Label", "Collects"], [[md(k), n] for k, n in top]), "",
+                  table(["Label", "Collects"], [[md(k), n] for k, n in top]),
+                  claim_check(f"read_parquet('{items_url(cid)}') WHERE \"capella:capital\" IS NOT NULL",
+                              {"label": '"capella:capital"'},
+                              {"collects": 'count(DISTINCT "capella:collect_id")::INT'}, capitals),
+                  "",
                   "Every label, with its collects:", "",
                   "```sql",
                   "SELECT \"capella:capital\" AS label,",
@@ -593,8 +649,9 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "- The archive is not a time series of fixed sites. The InSAR and "
         "contest stacks are the repeat coverage that upstream labels. To "
         "look for more, compare the footprints of different "
-        "`capella:collect_id` values; products of one collect share a "
-        "footprint.",
+        "`capella:collect_id` values. The products of one collect can have "
+        "different footprints, so take one product per collect first, as "
+        "`footprints.pmtiles` does (GEO when there is one).",
         "",
         "## How the upstream views were merged",
         "",

@@ -434,7 +434,9 @@ with tempfile.TemporaryDirectory() as tmp:
     _publish.remote_index = lambda *a, **k: {}
     _publish.aws_session = lambda config: object()
     real_pending = _publish.pending_sync_changes
+    real_unuploaded = _publish.unuploaded_archives
     _publish.pending_sync_changes = lambda *a: []
+    _publish.unuploaded_archives = lambda *a, **k: []
     argv = sys.argv
     try:
         for FAIL_DATA in (False, True):
@@ -459,6 +461,7 @@ with tempfile.TemporaryDirectory() as tmp:
         _publish.collect_uploads, _publish.load_config = real_collect, real_load
         _publish.upload_all = real_upload_all
         _publish.pending_sync_changes = real_pending
+        _publish.unuploaded_archives = real_unuploaded
 
 # --- wrapped gateway errors (this repository) --------------------------------
 # upload_file raises S3UploadFailedError from the ClientError that carries
@@ -500,11 +503,29 @@ check("endpoint_url" not in rec.kwargs[1], "no endpoint means the AWS default")
 
 # --- the sync guard (this repository) ----------------------------------------
 with tempfile.TemporaryDirectory() as tmp:
-    pth = Path(tmp) / "sync-collections.json"
-    check(_publish.pending_sync_changes(pth) == [], "no build report, no guard")
-    pth.write_text('{"a": {"changed": false}, "b": {"changed": true},'
-                   ' "c": {"changed": false, "meta_changed": true}}')
-    check(_publish.pending_sync_changes(pth) == ["b", "c"], "changed years block a publish")
+    rep, st = Path(tmp) / "sync-collections.json", Path(tmp) / "state.json"
+    st.write_text('{"collections": {"a": {"items_digest": "1", "source_updated": "t"},'
+                  ' "b": {"items_digest": "2", "source_updated": "t"}}}')
+    check(_publish.pending_sync_changes(rep, st) != [], "a missing build report blocks")
+    rep.write_text('{"a": {"items_digest": "1", "source_updated": "t"},'
+                   ' "b": {"items_digest": "2", "source_updated": "t"}}')
+    check(_publish.pending_sync_changes(rep, st) == [], "a build matching the state passes")
+    rep.write_text('{"a": {"items_digest": "1", "source_updated": "t"},'
+                   ' "b": {"items_digest": "OLD", "source_updated": "t"}}')
+    check(_publish.pending_sync_changes(rep, st) == ["b: items differ from the state"],
+          "a stale or unrecorded build blocks")
+    rep.write_text('{"a": {"items_digest": "1", "source_updated": "t"}}')
+    check(_publish.pending_sync_changes(rep, st) == ["b: in the state only"],
+          "a build missing a recorded year blocks")
+
+    arch = Path(tmp) / "archive"
+    write(arch / "c" / "versions" / "2026-12-24.parquet", "12345")
+    check(_publish.unuploaded_archives({}, "p", arch) == ["p/c/versions/2026-12-24.parquet"],
+          "an archive missing from the bucket blocks")
+    check(_publish.unuploaded_archives({"p/c/versions/2026-12-24.parquet": (5, "e")}, "p", arch) == [],
+          "an uploaded archive passes")
+    check(_publish.unuploaded_archives({"p/c/versions/2026-12-24.parquet": (4, "e")}, "p", arch) != [],
+          "a truncated archive blocks")
 
 if errors:
     print("\n".join(f"error  {e}" for e in errors))

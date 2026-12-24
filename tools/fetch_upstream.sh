@@ -35,14 +35,18 @@ mv "$OUT/data-listing.txt.tmp" "$OUT/data-listing.txt"
 # The sha256 of every product file, as last published. tools/checksums.py
 # hashes only what is new or replaced since. A local table is kept: it may
 # be newer than the published one.
+# Only a 404 means there is no published table. Any other failure stops
+# here, so a gateway outage cannot start a full rehash.
 if [ ! -f "$OUT/checksums.parquet" ]; then
-  if curl -fsS --retry 3 -o "$OUT/checksums.parquet.tmp" \
-      "https://data.source.coop/portolan-mirrors/capella-open-data/checksums.parquet"; then
-    mv "$OUT/checksums.parquet.tmp" "$OUT/checksums.parquet"
-  else
-    rm -f "$OUT/checksums.parquet.tmp"
-    echo "no published checksums.parquet; tools/checksums.py will hash everything"
-  fi
+  code=$(curl -sS --retry 3 -o "$OUT/checksums.parquet.tmp" -w '%{http_code}' \
+    "https://data.source.coop/portolan-mirrors/capella-open-data/checksums.parquet") || code=000
+  case "$code" in
+    200) mv "$OUT/checksums.parquet.tmp" "$OUT/checksums.parquet" ;;
+    404) rm -f "$OUT/checksums.parquet.tmp"
+         echo "no published checksums.parquet yet" ;;
+    *)   rm -f "$OUT/checksums.parquet.tmp"
+         echo "fetching checksums.parquet failed (HTTP $code)" >&2; exit 1 ;;
+  esac
 fi
 
 date -u +%Y-%m-%dT%H:%M:%SZ > "$OUT/fetched_at.txt"

@@ -408,15 +408,51 @@ def upload_all(session, bucket: str, uploads: list[Upload], config: dict[str, st
     return failures
 
 
-def pending_sync_changes(path: Path | None = None) -> list[str]:
-    """Collections that build/sync-collections.json marks as changed."""
+def pending_sync_changes(path: Path | None = None,
+                         state_path: Path | None = None) -> list[str]:
+    """Reasons the build in publish_dir must not be published.
+
+    The build's report (build/sync-collections.json) must exist, and every
+    collection in it must match sync/state.json as it is now: the same
+    collections, item digests and source_updated. A build made before a
+    newer sync commit was pulled fails this, as does a build with items the
+    state has not recorded."""
     import json
     path = path or ROOT / "build" / "sync-collections.json"
+    state_path = state_path or ROOT / "sync" / "state.json"
     if not path.exists():
-        return []
+        return [f"{path.name} is missing; run tools/build.py"]
+    if not state_path.exists():
+        return [f"{state_path} is missing"]
     changes = json.loads(path.read_text())
-    return sorted(c for c, v in changes.items()
-                  if v.get("changed") or v.get("meta_changed"))
+    state = json.loads(state_path.read_text())["collections"]
+    out = []
+    for c in sorted(set(changes) | set(state)):
+        ch, st = changes.get(c), state.get(c)
+        if ch is None or st is None:
+            out.append(f"{c}: in {'the state' if ch is None else 'the build'} only")
+        elif ch.get("items_digest") != st.get("items_digest"):
+            out.append(f"{c}: items differ from the state")
+        elif ch.get("source_updated") != st.get("source_updated"):
+            out.append(f"{c}: source_updated differs from the state")
+    return out
+
+
+def unuploaded_archives(index: dict, prefix: str, root: Path | None = None) -> list[str]:
+    """Archives staged by tools/sync.py prepare that the bucket lacks.
+
+    Publishing replaces each changed items.parquet, so its archive must be
+    in the bucket first (tools/upload_data.py --confirm)."""
+    base = root or ROOT / "build" / "archive"
+    if not base.is_dir():
+        return []
+    missing = []
+    for f in sorted(base.rglob("*.parquet")):
+        key = f"{prefix.rstrip('/')}/{f.relative_to(base).as_posix()}".lstrip("/")
+        got = index.get(key)  # (size, etag), from remote_index
+        if got is None or got[0] != f.stat().st_size:
+            missing.append(key)
+    return missing
 
 
 def main() -> int:
@@ -449,10 +485,10 @@ def main() -> int:
     # tools/sync.py prepare may fold such a change into the state.
     pending = pending_sync_changes()
     if pending:
-        print("these collections changed since the sync state was written: "
-              + ", ".join(pending) + "\nRun tools/sync.py prepare (or the "
-              "sync workflow), which archives the outgoing indexes, then "
-              "publish.", file=sys.stderr)
+        print("the build does not match sync/state.json:\n  "
+              + "\n  ".join(pending) + "\nRebuild after pulling main. If "
+              "items changed, let the sync workflow publish them: it "
+              "archives the outgoing indexes first.", file=sys.stderr)
         return 1
 
     bucket, prefix = split_s3_uri(config["write_prefix"])
@@ -463,6 +499,15 @@ def main() -> int:
         return 1
 
     index = {} if args.force else remote_index(bucket, prefix, config)
+    if args.confirm:
+        # This repository: never replace an index before its archive landed.
+        idx = index if index else remote_index(bucket, prefix, config)
+        missing = unuploaded_archives(idx, prefix)
+        if missing:
+            print("these staged archives are not in the bucket yet:\n  "
+                  + "\n  ".join(missing) + "\nRun tools/upload_data.py "
+                  "--confirm first.", file=sys.stderr)
+            return 1
     changed = [u for u in uploads if args.force or not is_unchanged(u, index)]
 
     print(f"publish_dir: {config['publish_dir']}/")

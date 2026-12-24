@@ -568,8 +568,7 @@ def by_collect(items: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
-def collect_start(members: list[dict]) -> str:
-    return min(m["properties"]["datetime"] for m in members)
+collect_start = docs.collect_start
 
 
 def collect_title(members: list[dict]) -> str:
@@ -578,7 +577,7 @@ def collect_title(members: list[dict]) -> str:
     place = p.get("capella:capital") or p.get("capella:insar_stack")
     return (f"{p['sar:instrument_mode'].replace('_', ' ').capitalize()} collect, "
             f"{when} UTC, {p['platform']}" + (f", {place}" if place else "")
-            + f" ({len(members)} products)")
+            + f" ({docs.plural(len(members), 'product')})")
 
 
 def collect_catalog(cid: str, collect: str, members: list[dict]) -> dict:
@@ -774,6 +773,11 @@ def main() -> int:
     if COLUMNS not in agents:
         fail(f"catalog/AGENTS.md lost its {COLUMNS} placeholder")
     props = sorted({k for its in by_year.values() for it in its for k in it["properties"]})
+    # Property names reach Markdown and the docs check, so they must be
+    # plain identifiers: no line breaks, fences or comments from upstream.
+    bad = [k for k in props if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_:.-]{0,63}", k)]
+    if bad:
+        fail(f"upstream property names are not plain identifiers: {bad[:3]!r}")
     agents = agents.replace(INDEX_LIST, ",\n  ".join(
         f"'{docs.items_url(cfg.collection_id(y))}'" for y in sorted(by_year)))
     agents = agents.replace(COLUMNS, docs.table(["Column", "Meaning"], [

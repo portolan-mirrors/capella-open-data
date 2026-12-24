@@ -63,15 +63,25 @@ def fetch(url: str) -> str:
 
 
 def live_docs(base: str) -> list[tuple[str, str]]:
-    """(name, text) for the root and each child's README.md and AGENTS.md."""
+    """(name, text) for the README.md and AGENTS.md of the root, each
+    collection, and the first collect subcatalog of each collection.
+
+    The collect guides are generated from one template, so one per
+    collection checks the template without 2,000 remote queries."""
     out = []
     root = json.loads(fetch(f"{base}/catalog.json"))
     nodes = [("", root)]
     for link in root["links"]:
         if link["rel"] == "child":
             href = link["href"].removeprefix("./")
-            nodes.append((href.rsplit("/", 1)[0] + "/",
-                          json.loads(fetch(f"{base}/{href}"))))
+            prefix = href.rsplit("/", 1)[0] + "/"
+            coll = json.loads(fetch(f"{base}/{href}"))
+            nodes.append((prefix, coll))
+            first = next((x for x in coll["links"] if x["rel"] == "child"), None)
+            if first:
+                sub = prefix + first["href"].removeprefix("./")
+                nodes.append((sub.rsplit("/", 1)[0] + "/",
+                              json.loads(fetch(f"{base}/{sub}"))))
     for prefix, node in nodes:
         for link in node["links"]:
             if link["rel"] in ("describedby", "agents"):
@@ -81,8 +91,13 @@ def live_docs(base: str) -> list[tuple[str, str]]:
 
 
 def local_docs(base: Path) -> list[tuple[str, str]]:
-    docs = sorted(base.glob("README.md")) + sorted(base.glob("*/README.md"))
-    docs += sorted(base.glob("AGENTS.md")) + sorted(base.glob("*/AGENTS.md"))
+    """The same documents as live_docs, from the build."""
+    dirs = [base] + sorted(p.parent for p in base.glob("*/collection.json"))
+    for coll in list(dirs[1:]):
+        subs = sorted(p.parent for p in coll.glob("*/catalog.json"))
+        dirs += subs[:1]
+    docs = [d / name for d in dirs for name in ("README.md", "AGENTS.md")
+            if (d / name).exists()]
     return [(str(d.relative_to(base)), d.read_text()) for d in docs]
 
 
@@ -114,10 +129,11 @@ def main() -> int:
         raise SystemExit("duckdb is not installed; run: python -m pip install duckdb")
     con = duckdb.connect()
     con.execute("INSTALL httpfs; LOAD httpfs;")
-    failures = ran = 0
+    failures = ran = examples = 0
     for name, text in docs:
         for n, sql in enumerate(extract_sql(text), start=1):
             ran += 1
+            examples += 1
             where = f"{name} block {n}"
             try:
                 rows = con.execute(sql).fetchall()
@@ -146,7 +162,9 @@ def main() -> int:
             else:
                 print(f"ok     {where}: holds")
     print(f"\n{ran} queries in {len(docs)} documents, {failures} failed")
-    if ran == 0:
+    # The claim checks do not count here: docs that lost every example
+    # still fail.
+    if examples == 0:
         print("error  no SQL blocks found; the docs lost their examples")
         return 1
     return 1 if failures else 0

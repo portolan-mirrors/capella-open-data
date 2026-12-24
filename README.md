@@ -77,10 +77,15 @@ bytes, and run the gates again. Commit the images.
 `tools/build.py` reads `sync/state.json`. A year whose items match the
 recorded digest keeps its recorded `updated`, so it rebuilds byte for byte.
 After a change to the docs or the styles, publish it by hand.
-`tools/publish.py` refuses to publish a build whose items differ from the
-state (new imagery, or a build change that alters items), because that would
-replace an item index without archiving it. Run
-`tools/sync.py prepare` first, or the sync workflow with `force`. CI writes to
+`tools/publish.py` refuses a build that does not match `sync/state.json` as
+it is now: a missing build report, a year whose items or
+`capella:source_updated` differ, or a year in one and not the other. So a
+build made before pulling a newer sync commit cannot roll the bucket back.
+When items change (new imagery, or a build change that alters items), let
+the sync workflow publish: run it with `force`. It archives the outgoing
+indexes, uploads them, publishes, verifies and commits the state, in that
+order. `tools/publish.py` also refuses while a staged archive under
+`build/archive/` is not in the bucket. CI writes to
 the real bucket (`write_prefix` in `catalog.publish.yaml`) with the org OIDC
 role. A maintainer writes through the Source Cooperative gateway with
 `source-coop` CLI credentials. The dry run uses the same interpreter,
@@ -154,13 +159,20 @@ Things the sync does not do:
   at them. A year the sync discovers is published without a thumbnail asset
   until a maintainer renders one (`tools/thumbnails.sh`) and commits it.
   Re-render a year's thumbnail by hand when it gains many collects.
-- A run that fails after it started uploading, or whose commit job fails,
-  can leave the bucket ahead of git. The run saved the state it published
-  from as the `sync-state` artifact before its first upload. Commit that file
-  as `sync/state.json`, then run the workflow with `force` and `republish`.
-  A partial upload converges, because `tools/publish.py` uploads only the
-  bytes that differ. Until then, the next prepare stops at the archive check,
-  so it cannot archive the wrong file.
+- A failed run never commits. If it failed before `tools/publish.py` ran
+  (in the gates or the archive upload), the bucket still holds the old
+  indexes: rerun the workflow. If it failed later, the bucket can be ahead
+  of git. The run saved the state it published from as the `sync-state`
+  artifact. Copy it to `sync/state.json` and run `tools/sync.py verify`. If
+  every recorded archive is published, commit the file, then run the
+  workflow with `force` and `republish`, which uploads only the bytes that
+  differ. If verify fails, do not commit it: rerun the workflow from the old
+  state instead. Until the state is fixed, the next prepare stops at the
+  archive check, so it cannot archive the wrong file.
+- The first full hash of the archive is a bootstrap, done by hand on a
+  machine in us-west-2 (`tools/checksums.py --workers 16`), and published
+  with the catalog. The workflow passes `--max-tb 2`, so a runner that finds
+  no published table fails instead of starting a ten-hour hash.
 - GitHub disables a schedule after 60 days without repository activity. A
   sync commits only when the upstream listing moved, so a long upstream
   pause can lapse the schedule. Re-enable it from the Actions tab.

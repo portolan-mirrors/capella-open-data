@@ -59,14 +59,16 @@ def listing(s3) -> list[dict]:
     return rows
 
 
-def read_table(path: Path = TABLE) -> dict[str, dict]:
+def read_table(path: Path | None = None) -> dict[str, dict]:
+    path = path or TABLE
     if not path.exists():
         return {}
     import pyarrow.parquet as pq
     return {r["key"]: r for r in pq.read_table(path).to_pylist()}
 
 
-def write_table(rows: list[dict], path: Path = TABLE) -> None:
+def write_table(rows: list[dict], path: Path | None = None) -> None:
+    path = path or TABLE
     import pyarrow as pa
     import pyarrow.parquet as pq
     rows = sorted(rows, key=lambda r: r["key"])
@@ -102,6 +104,8 @@ def sha256_of(s3, key: str, size: int, attempts: int = 5) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--max-tb", type=float, default=None,
+                    help="refuse to start when more than this many TB need hashing")
     ap.add_argument("--save-every", type=int, default=200,
                     help="write the table after this many new hashes")
     args = ap.parse_args()
@@ -119,6 +123,10 @@ def main() -> int:
     total = sum(o["size"] for o in todo)
     print(f"{len(objects)} objects; {len(done)} hashed before; "
           f"{len(todo)} to hash ({total / 1e12:.2f} TB)", flush=True)
+    if args.max_tb is not None and total > args.max_tb * 1e12:
+        sys.exit(f"{total / 1e12:.2f} TB to hash is over --max-tb {args.max_tb}. "
+                 "Is the published checksums.parquet missing? Bootstrap by hand "
+                 "(README.md) instead of on a runner.")
     if not todo:
         if len(old) != len(done):
             write_table(done)  # objects that left the bucket drop out

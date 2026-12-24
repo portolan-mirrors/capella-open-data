@@ -176,7 +176,9 @@ def prepare(args) -> int:
     run(["bash", "tools/fetch_upstream.sh"])
     # Hash the new and replaced product files, so their items carry
     # file:checksum. Unchanged objects reuse the published table.
-    run([py, "tools/checksums.py"])
+    # --max-tb: a runner must never start the 32.5 TB first hash, which
+    # takes about ten hours. That bootstrap is done by hand (README.md).
+    run([py, "tools/checksums.py", "--max-tb", "2"])
     run([py, "tools/build.py"])
     changes = json.loads(CHANGES.read_text())
     state = load_state()
@@ -192,6 +194,14 @@ def prepare(args) -> int:
         return 0
 
     publish, state_changed = apply_changes(state, changes, digest)
+    # The checksum table is published too. New rows (an object that arrived
+    # before its item, a sidecar re-uploaded) must reach the bucket even when
+    # no item changed, or every fresh runner hashes them again.
+    table = ROOT / "sources" / "checksums.parquet"
+    tdigest = hashlib.sha256(table.read_bytes()).hexdigest() if table.exists() else None
+    if tdigest != state.get("checksums_digest"):
+        state["checksums_digest"] = tdigest
+        publish = state_changed = True
     write_state(state)
 
     # Again, now with the new state: archive assets, and `updated` from it.
@@ -236,6 +246,26 @@ def apply_changes(state: dict, changes: dict, digest: str) -> tuple[bool, bool]:
     return publish, state_changed
 
 
+def verify(args) -> int:
+    """Check that every archive the state records is public, byte for byte.
+
+    The workflow runs this after publishing and before the state is
+    committed, so git never records an archive the bucket lacks."""
+    state = load_state()
+    bad = []
+    for cid, c in sorted(state["collections"].items()):
+        for v in c.get("versions", []):
+            url = f"{cfg.PUBLIC_BASE}/{cid}/versions/{v['label']}.parquet"
+            data = fetch(url)
+            if data is None or multihash(data) != v["file:checksum"]:
+                bad.append(url)
+    for url in bad:
+        print(f"error  {url} is missing or differs from the state")
+    if not bad:
+        print("OK: every recorded archive is published")
+    return 1 if bad else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -246,6 +276,8 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true",
                    help="rebuild and report the changed collections only")
     p.set_defaults(func=prepare)
+    p = sub.add_parser("verify", help="check the recorded archives are published")
+    p.set_defaults(func=verify)
     args = ap.parse_args()
     return args.func(args)
 

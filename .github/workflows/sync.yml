@@ -152,6 +152,11 @@ jobs:
         if: steps.publish.outputs.go == 'true'
         run: python3 tests/test_queries.py --live
 
+      # Git must never record an archive the bucket lacks.
+      - name: Verify the recorded archives are published
+        if: steps.publish.outputs.go == 'true'
+        run: python3 tools/sync.py verify
+
   # Git records every version. This job holds the only repository write
   # token, and no cloud credentials. It runs only when the sync job
   # succeeded. If the sync job failed after it started uploading, or this
