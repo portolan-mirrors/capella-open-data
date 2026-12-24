@@ -63,6 +63,8 @@ def collection(title: str, item_hrefs: list[str], children: list[str] = ()) -> d
     return {"type": "Collection", "title": title, "links": links}
 
 
+UA = "0b6f6c62-1a8e-4c3e-9d0f-6a2c1f3b9e01"
+UB = "7d2e4a10-55c1-4b7f-8e3a-2f9c0d6b1a02"
 A_GEO = "CAPELLA_C09_SP_GEO_HH_20240501100000_20240501100010"
 A_SLC = "CAPELLA_C09_SP_SLC_HH_20240501100000_20240501100010"
 B_SICD = "CAPELLA_C09_SM_SICD_VV_20240501110000_20240501110010"
@@ -71,9 +73,9 @@ IDS = [A_GEO, A_SLC, B_SICD]
 
 def fixture(src: Path, product_view_ids=IDS) -> None:
     day = src / build.DATE_VIEW / "capella-open-data-2024" / "m" / "d"
-    write(day / A_GEO / f"{A_GEO}.json", item(A_GEO, "aaaa-0001", epsg=32633))
-    write(day / A_SLC / f"{A_SLC}.json", item(A_SLC, "aaaa-0001"))
-    write(day / B_SICD / f"{B_SICD}.json", item(B_SICD, "bbbb-0002"))
+    write(day / A_GEO / f"{A_GEO}.json", item(A_GEO, UA, epsg=32633))
+    write(day / A_SLC / f"{A_SLC}.json", item(A_SLC, UA))
+    write(day / B_SICD / f"{B_SICD}.json", item(B_SICD, UB))
 
     def href(i):
         return f"../../{build.DATE_VIEW}/x/{i}/{i}.json"
@@ -153,6 +155,38 @@ with tempfile.TemporaryDirectory() as tmp:
     bad = json.loads(json.dumps(raw[A_SLC][0]))
     bad["id"] = "CAPELLA_C09_SP_SLC_HH_1_2') OR 1=1 --"
     expect_fail(lambda: build.check_id(bad), "id with SQL in it")
+
+    # Collect ids must be canonical UUID strings.
+    for value in ("---", "aaaa-0001", 123, None, UA.upper(), UA + "x"):
+        bad = json.loads(json.dumps(raw[A_SLC][0]))
+        bad["properties"]["capella:collect_id"] = value
+        expect_fail(lambda: build.check_id(bad), f"collect id {value!r}")
+
+    # A collect in two years stops the build.
+    a, b = raw[A_SLC][0], raw[A_GEO][0]
+    expect_fail(lambda: build.check_collect_years({"2024": [a], "2025": [b]}),
+                "a collect spanning two years")
+    build.check_collect_years({"2024": [a, b]})
+
+    # Projection values that are not EPSG integers stop the build, so upstream
+    # text cannot reach the docs through them.
+    for props in ({"proj:epsg": "32633\n```sql"}, {"proj:epsg": 3.5},
+                  {"proj:code": "EPSG:32633 ```"}, {"proj:code": "WKT:x"}):
+        bad = json.loads(json.dumps(raw[A_GEO][0]))
+        bad["properties"].pop("proj:epsg", None)
+        bad["properties"].update(props)
+        expect_fail(lambda: build.transform_item(bad, "capella-sar-2024", notes[A_GEO],
+                                                 {key: 1}, set(), [], {}),
+                    f"projection {props}")
+
+    # The asset description names the CRS only when the item has one.
+    check("Its CRS is EPSG:32633" in hh["description"], f"CRS sentence: {hh['description']}")
+    nocrs = json.loads(json.dumps(raw[A_GEO][0]))
+    nocrs["properties"].pop("proj:epsg", None)
+    out2 = build.transform_item(nocrs, "capella-sar-2024", notes[A_GEO], {key: 1},
+                                set(), [], {})
+    d = out2["assets"]["HH"]["description"]
+    check("no proj:code" in d and "Its CRS" not in d, f"no-CRS sentence: {d}")
 
     # A year with no configured palette still gets styles.
     cfg.write_styles(Path(tmp) / "styles", "capella-sar-2031", "2031")

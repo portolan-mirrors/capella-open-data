@@ -253,6 +253,19 @@ def https_key(href: str) -> str:
     return m.group(1)
 
 
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def check_collect_years(by_year: dict[str, list[dict]]) -> None:
+    """The docs say a collect never spans two years. Keep that true."""
+    seen: dict[str, str] = {}
+    for year, items in by_year.items():
+        for it in items:
+            c = it["properties"]["capella:collect_id"]
+            if seen.setdefault(c, year) != year:
+                fail(f"collect {c} has items in {seen[c]} and {year}")
+
+
 def check_id(item: dict) -> None:
     """The id names the product type and polarization; they must agree."""
     # The id also lands in generated SQL examples, so it must be plain.
@@ -260,9 +273,9 @@ def check_id(item: dict) -> None:
         fail(f"{item['id']!r} is not a plain Capella product id")
     parts = item["id"].split("_")
     p = item["properties"]
-    if not re.fullmatch(r"[0-9a-f-]+", str(p.get("capella:collect_id"))):
-        fail(f"{item['id']}: capella:collect_id {p.get('capella:collect_id')!r}"
-             " is not a plain UUID")
+    cid = p.get("capella:collect_id")
+    if not (isinstance(cid, str) and UUID_RE.fullmatch(cid)):
+        fail(f"{item['id']}: capella:collect_id {cid!r} is not a canonical UUID")
     if len(parts) != 7 or parts[0] != "CAPELLA":
         fail(f"{item['id']}: id is not CAPELLA_<sat>_<mode>_<product>_<pol>_<start>_<end>")
     if parts[3] != p["sar:product_type"]:
@@ -654,13 +667,7 @@ def main() -> int:
     if year_mismatch:
         fail(f"{year_mismatch} items sit in a year folder that differs"
              " from their datetime")
-    # The docs say a collect never spans two years. Keep that true.
-    seen: dict[str, str] = {}
-    for year, items in by_year.items():
-        for it in items:
-            c = it["properties"]["capella:collect_id"]
-            if seen.setdefault(c, year) != year:
-                fail(f"collect {c} has items in {seen[c]} and {year}")
+    check_collect_years(by_year)
     total = sum(len(v) for v in by_year.values())
     if total != len(raw):
         fail(f"wrote {total} items from {len(raw)} upstream items")

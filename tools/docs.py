@@ -234,8 +234,9 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
                   "the contest with Capella Space.", ""]
     if capitals:
         lines += [f"## National capitals in {year}", "",
-                  "From the upstream capital view (`capella:capital`), with "
-                  "collects per city: "
+                  "Collects per upstream capital label (`capella:capital`). "
+                  "A label can name more than one place; tell them apart by "
+                  "footprint: "
                   + ", ".join(f"{md(k)} ({n})" for k, n in capitals) + ".", ""]
     lines += [
         "## Quickstart",
@@ -410,7 +411,7 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "products:",
         "",
         table(["Product", "What it is", "Map-projected"], [
-            [f"`{p}`", PRODUCT_LABEL[p], "yes, see `proj:code`"
+            [f"`{p}`", PRODUCT_LABEL[p], "yes: `proj:code` when the item has one, else the file's own CRS"
              if p in ("GEO", "GEC", "CSI") else "no"] for p in PRODUCT_ORDER]),
         "",
         "The [SAR Imagery Products Guide](" + CAPELLA_PRODUCTS_DOC + ") "
@@ -457,8 +458,10 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "`Content-Range` or `Content-Length` to browser scripts.",
         "- Product files carry `file:size` from the bucket listing and no "
         "checksum: the mirror does not download them.",
-        "- The archive is not a time series of fixed sites. Repeat coverage "
-        "exists only for the InSAR stacks and the contest stacks.",
+        "- The archive is not a time series of fixed sites. The InSAR and "
+        "contest stacks are the repeat coverage that upstream labels. Other "
+        "sites were also imaged more than once; find them by footprint "
+        "overlap.",
         "",
         "## How the upstream views were merged",
         "",
