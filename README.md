@@ -170,13 +170,14 @@ Things the sync does not do:
   the file, then run the workflow with `force` and `republish`, which
   uploads only the bytes that differ. If it reports an archive whose bytes
   differ, something else wrote to the bucket: find it before going on.
-  A `republish` run with an unchanged state saves no artifact, because the
-  committed state is still right: rerun it.
+  A `republish` run with an unchanged state saves only `sync-build`: its
+  state is the committed `sync/state.json` of the run's revision.
 - A publish that failed part-way (some data uploaded, the metadata not)
   leaves an index whose collection still names the old checksum. Finish
   that publish before anything else, from the run's own build: download
-  the `sync-build` and `sync-state` artifacts into `build/` and
-  `sync/state.json`, run `tools/sync.py verify`, then `tools/publish.py
+  the `sync-build` artifact into `build/`, and the run's state into
+  `sync/state.json` (the `sync-state` artifact, or for an unchanged-state
+  republish the committed file at the run's revision), run `tools/sync.py verify`, then `tools/publish.py
   --confirm` with the gateway variables (above). The guard accepts that
   build because it was made from that state. Commit the state after. A
   fresh rebuild would not do: if the upstream changed meanwhile, the next

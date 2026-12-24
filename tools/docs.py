@@ -544,8 +544,18 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
                      f"{len(by_year[y]):,}", f"{len(collects(by_year[y])):,}",
                      f"[README]({cid}/README.md) · [AGENTS.md]({cid}/AGENTS.md)"])
     urls = ",\n  ".join(f"'{items_url(cfg.collection_id(y))}'" for y in years)
+    # The use-case view's links, after merging duplicate titles ("Disaster
+    # Reponse" into "Disaster Response"): what the index can show.
+    memberships = sum(len(i["properties"]["capella:use_cases"])
+                      for its in by_year.values() for i in its)
+
+    def links_cell(k, v):
+        raw = v.get("item links", "n/a")
+        if "use-case" in k and raw != memberships:
+            return f"{raw} ({memberships} after merging duplicate titles)"
+        return raw
     views = table(["Upstream view", "Item links", "Unique ids"], [
-        [k, v.get("item links", "n/a"), v["unique ids"]]
+        [k, links_cell(k, v), v["unique ids"]]
         for k, v in counts.items() if isinstance(v, dict)])
     lines = [
         f"# {root['title']}",
@@ -679,8 +689,8 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
             + ", ".join(f"('{k}')" for k, v in counts.items() if isinstance(v, dict))
             + ") AS v(view))",
             {"view": "view"}, {"ids": "any_value(ids)::INT", "links": "any_value(links)::INT"},
-            [(k, v["unique ids"], v.get("item links")) for k, v in counts.items()
-             if isinstance(v, dict)]),
+            [(k, v["unique ids"], memberships if "use-case" in k else v.get("item links"))
+             for k, v in counts.items() if isinstance(v, dict)]),
         "",
         "The use-case view links more items than it holds, because "
         "an item can sit in more than one use case. The capital and contest "
