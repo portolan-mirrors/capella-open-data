@@ -165,7 +165,9 @@ class FakeClient:
         self.calls = calls
         self.fail_key = fail_key
 
-    def upload_file(self, local, bucket, key, ExtraArgs):
+    # Mirrors boto3's signature: the real client takes Config, and s3_client
+    # passes botocore settings, so a fake that refuses them hides real breakage.
+    def upload_file(self, local, bucket, key, ExtraArgs, Config=None):
         if key == self.fail_key:
             raise RuntimeError("boom")
         self.calls.append((local, bucket, key, ExtraArgs["ContentType"]))
@@ -177,7 +179,7 @@ class FakeSession:
         self.clients = 0
         self.fail_key = fail_key
 
-    def client(self, name):
+    def client(self, name, **kwargs):
         self.clients += 1
         return FakeClient(self.calls, self.fail_key)
 
@@ -252,6 +254,194 @@ else:
 
         empty = aws_session({"profile": "", "region": ""})
         check(empty.profile_name == "default", "an empty profile is no profile")
+
+# Reporting happens once, at the very end of the file, so every check below
+# is covered too.
+
+
+# --- gateway retry -----------------------------------------------------------
+# Source Cooperative's CDN answers 524 on a slow UploadPart, which botocore's
+# standard retry mode does not treat as retryable. 2022 and 2023 both failed
+# publishing that way after their data had already been rebuilt.
+import time  # noqa: E402
+
+from publish import (  # noqa: E402
+    RETRY_STATUS, UPLOAD_ATTEMPTS, is_transient, status_of,
+)
+
+# The backoff is real seconds in production and pointless here.
+time.sleep = lambda *_a, **_k: None
+
+
+class Boom(Exception):
+    def __init__(self, code):
+        self.response = {"ResponseMetadata": {"HTTPStatusCode": code}}
+
+
+class FlakyClient:
+    """Fails for the first `n` attempts, then succeeds.
+
+    `code` is an HTTP status, or an exception instance to raise as-is.
+    """
+
+    def __init__(self, code, n, log):
+        self.code, self.left, self.log = code, n, log
+
+    def upload_file(self, local, bucket, key, ExtraArgs, Config=None):
+        if self.left > 0:
+            self.left -= 1
+            raise self.code if isinstance(self.code, Exception) else Boom(self.code)
+        self.log.append(key)
+
+
+class FlakySession:
+    def __init__(self, code, n):
+        self.log: list = []
+        self.client_obj = FlakyClient(code, n, self.log)
+
+    def client(self, name, **kwargs):
+        return self.client_obj
+
+
+check(status_of(Boom(524)) == 524, "status_of reads the HTTP status")
+
+
+# A dropped connection has no HTTP status. Retrying only on status codes let a
+# single lost part fail a 1.3 GB upload outright.
+class EndpointConnectionError(Exception):
+    pass
+
+
+class ReadTimeoutError(Exception):
+    pass
+
+
+class Refused(Exception):
+    pass
+
+
+check(is_transient(Boom(524)), "a gateway status is transient")
+check(is_transient(EndpointConnectionError("no route")),
+      "a lost connection is transient even with no HTTP status")
+check(is_transient(ReadTimeoutError("slow")), "a read timeout is transient")
+check(not is_transient(Boom(403)), "403 is not transient")
+check(not is_transient(Refused("nope")), "an unknown error is not transient")
+check(status_of(EndpointConnectionError("x")) is None,
+      "a connection error carries no status")
+check(status_of(RuntimeError("x")) is None, "status_of tolerates a plain error")
+check(524 in RETRY_STATUS, "524 is retryable")
+check(403 not in RETRY_STATUS, "403 is not retryable")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    one = [Upload(write(root / "r.json"), "p/r.json", "application/json")]
+
+    # Two 524s then success: the file must land, not be reported failed.
+    sess = FlakySession(524, 2)
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        failed = upload_all(sess, "a-bucket", one)
+    check(failed == [], "a file that 524s twice still uploads")
+    check(sess.log == ["p/r.json"], "the retried file is uploaded exactly once")
+
+    # 403 is a real refusal and must not be retried into a long backoff.
+    sess = FlakySession(403, 1)
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        failed = upload_all(sess, "a-bucket", one)
+    check(failed == ["p/r.json"], "403 fails immediately instead of retrying")
+
+    # The real 2020 failure: the connection dropped on part 7 of a multipart
+    # upload, with no HTTP status anywhere.
+    sess = FlakySession(EndpointConnectionError("could not connect"), 3)
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        failed = upload_all(sess, "a-bucket", one)
+    check(failed == [], "a dropped connection is retried, not fatal")
+    check(sess.log == ["p/r.json"], "the file lands after reconnecting")
+
+    # A permanently broken gateway must give up rather than hang forever.
+    sess = FlakySession(524, UPLOAD_ATTEMPTS + 5)
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        failed = upload_all(sess, "a-bucket", one)
+    check(failed == ["p/r.json"], "a persistent 524 eventually gives up")
+
+# --- gateway override (this repository) --------------------------------------
+# A maintainer publishes through data.source.coop; CI writes the real bucket.
+# The environment can change where bytes go, never which files go.
+import publish as _publish  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    cfg_path = Path(tmp) / "catalog.publish.yaml"
+    cfg_path.write_text("write_prefix: s3://real/prefix\npublic_base: https://x\n"
+                        "publish_dir: build/catalog\n")
+    saved = {k: os.environ.pop(k, None) for k in ("PUBLISH_WRITE_PREFIX", "PUBLISH_ENDPOINT_URL")}
+    try:
+        c = _publish.load_config(cfg_path)
+        check(c["write_prefix"] == "s3://real/prefix" and "endpoint_url" not in c,
+              "no override without the variables")
+        os.environ["PUBLISH_WRITE_PREFIX"] = "s3://gateway/prefix"
+        os.environ["PUBLISH_ENDPOINT_URL"] = "https://data.source.coop"
+        c = _publish.load_config(cfg_path)
+        check(c["write_prefix"] == "s3://gateway/prefix", "PUBLISH_WRITE_PREFIX overrides")
+        check(c["endpoint_url"] == "https://data.source.coop", "PUBLISH_ENDPOINT_URL overrides")
+        check(c["publish_dir"] == "build/catalog", "the variables never change publish_dir")
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+# --- data before metadata (this repository) ----------------------------------
+# main() uploads every non-JSON, non-Markdown file first, and the metadata
+# only when all of those succeeded.
+calls: list[list[str]] = []
+real_upload_all = _publish.upload_all
+
+
+def fake_upload_all(session, bucket, uploads, config=None):
+    calls.append([u.local.suffix for u in uploads])
+    return ["boom"] if any(u.local.suffix == ".parquet" for u in uploads) and FAIL_DATA else []
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    pub = base / "build" / "catalog"
+    for name in ("catalog.json", "README.md", "c/items.parquet", "c/thumbnail.png"):
+        write(pub / name)
+    cfg_path = base / "catalog.publish.yaml"
+    cfg_path.write_text("write_prefix: s3://real/prefix\npublic_base: https://x\n"
+                        "publish_dir: build/catalog\n")
+    real_collect, real_load = _publish.collect_uploads, _publish.load_config
+    _publish.collect_uploads = lambda config: real_collect(config, base)
+    _publish.load_config = lambda: real_load(cfg_path)
+    _publish.upload_all = fake_upload_all
+    _publish.remote_index = lambda *a, **k: {}
+    _publish.aws_session = lambda config: object()
+    argv = sys.argv
+    try:
+        for FAIL_DATA in (False, True):
+            calls.clear()
+            sys.argv = ["publish.py", "--confirm"]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                try:
+                    _publish.main()
+                except SystemExit:
+                    pass
+            if not FAIL_DATA:
+                check(len(calls) == 2, f"two upload passes, got {calls}")
+                check(calls and sorted(calls[0]) == [".parquet", ".png"],
+                      f"data uploads first, got {calls[:1]}")
+                check(len(calls) > 1 and sorted(calls[1]) == [".json", ".md"],
+                      f"metadata uploads last, got {calls[1:]}")
+            else:
+                check(len(calls) == 1, "failed data stops the metadata upload")
+    finally:
+        sys.argv = argv
+        _publish.collect_uploads, _publish.load_config = real_collect, real_load
+        _publish.upload_all = real_upload_all
 
 if errors:
     print("\n".join(f"error  {e}" for e in errors))
