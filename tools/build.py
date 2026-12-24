@@ -3,7 +3,7 @@
 
     tools/fetch_upstream.sh      # sources/upstream-stac/, sources/data-listing.txt
     python3 tools/build.py       # build/catalog/ (STAC JSON and generated docs)
-    tools/build_indexes.sh       # items.parquet, footprints, styles' tiles
+    tools/build_indexes.py       # items.parquet, footprints.pmtiles
 
 The upstream catalog offers six views of one set of items: by date, product
 type, instrument mode, use case, capital city, and the IEEE 2026 data contest.
@@ -208,9 +208,10 @@ PRODUCT_DESCRIPTIONS = {
     "SLC": "Capella SLC, {pol}, {mode}, {when} UTC. Complex samples in "
            "slant-range geometry, no map projection.",
     "GEO": "Capella GEO, {pol}, {mode}, {when} UTC. Amplitude, "
-           "terrain-corrected and projected to UTM (see proj:code).",
-    "GEC": "Capella GEC, {pol}, {mode}, {when} UTC. Amplitude, projected to "
-           "UTM on the ellipsoid without terrain correction.",
+           "terrain-corrected and map-projected; proj:code gives the CRS.",
+    "GEC": "Capella GEC, {pol}, {mode}, {when} UTC. Amplitude, map-projected "
+           "on the ellipsoid without terrain correction; proj:code gives the "
+           "CRS.",
     "SICD": "Capella SICD, {pol}, {mode}, {when} UTC. Complex image in the "
             "NGA SICD format, an NITF container.",
     "SIDD": "Capella SIDD, {pol}, {mode}, {when} UTC. Detected image in the "
@@ -218,7 +219,7 @@ PRODUCT_DESCRIPTIONS = {
     "CPHD": "Capella CPHD, {pol}, {mode}, {when} UTC. Phase history before "
             "image formation (NGA CPHD format). No IANA media type exists.",
     "CSI": "Capella colorized subaperture image, {pol}, {mode}, {when} UTC. "
-           "Projected GeoTIFF.",
+           "Map-projected GeoTIFF; proj:code gives the CRS.",
 }
 
 ASSET_TITLES = {
@@ -240,9 +241,28 @@ def https_key(href: str) -> str:
     return m.group(1)
 
 
+def check_id(item: dict) -> None:
+    """The id names the product type and polarization; they must agree."""
+    # The id also lands in generated SQL examples, so it must be plain.
+    if not re.fullmatch(r"CAPELLA_[A-Z0-9_]+", item["id"]):
+        fail(f"{item['id']!r} is not a plain Capella product id")
+    parts = item["id"].split("_")
+    p = item["properties"]
+    if len(parts) != 7 or parts[0] != "CAPELLA":
+        fail(f"{item['id']}: id is not CAPELLA_<sat>_<mode>_<product>_<pol>_<start>_<end>")
+    if parts[3] != p["sar:product_type"]:
+        fail(f"{item['id']}: id says {parts[3]}, sar:product_type {p['sar:product_type']}")
+    if [parts[4]] != p["sar:polarizations"]:
+        fail(f"{item['id']}: id says {parts[4]}, sar:polarizations {p['sar:polarizations']}")
+    mode = {"SP": "spotlight", "SS": "sliding_spotlight", "SM": "stripmap"}.get(parts[2])
+    if mode != p["sar:instrument_mode"]:
+        fail(f"{item['id']}: id says {parts[2]}, sar:instrument_mode {p['sar:instrument_mode']}")
+
+
 def transform_item(item: dict, coll_id: str, note: dict,
                    sizes: dict[str, int], tiledb: set[str],
-                   missing: list[str]) -> dict:
+                   missing: list[str], shared: dict[str, int]) -> dict:
+    check_id(item)
     p = dict(item["properties"])
     ptype = p["sar:product_type"]
 
@@ -278,8 +298,8 @@ def transform_item(item: dict, coll_id: str, note: dict,
     assets = {}
     for key, asset in item["assets"].items():
         a = dict(asset)
+        # The href stays as upstream wrote it. The key finds its size.
         k = https_key(a["href"])
-        a["href"] = cfg.UPSTREAM_DATA_BASE + k
         if k in sizes:
             a["file:size"] = sizes[k]
         else:
@@ -302,9 +322,11 @@ def transform_item(item: dict, coll_id: str, note: dict,
                                 "processing settings for this product.")
         elif key == "preview":
             a["title"] = "Preview: reduced-resolution amplitude COG"
-            a["description"] = ("A detected amplitude image at reduced "
-                                "resolution, for display. All products of one "
-                                "collect link the same preview file.")
+            n = shared.get(a["href"], 1)
+            a["description"] = (
+                "A detected amplitude image at reduced resolution, for display."
+                + (f" {n} products of this collect link the same file."
+                   if n > 1 else " Only this product links this file."))
         elif key == "thumbnail":
             a["title"] = "Thumbnail (PNG)"
             a["description"] = "A small PNG quicklook of the collect."
@@ -411,7 +433,8 @@ ITEM_ASSETS = {
                                 "CSI items have it.",
                  "type": "application/json", "roles": ["metadata"]},
     "preview": {"title": "Preview: reduced-resolution amplitude COG",
-                "description": "Shared by all products of one collect.",
+                "description": "Usually shared by the products of one collect. "
+                               "The asset description says how many.",
                 "type": "image/tiff; application=geotiff; profile=cloud-optimized",
                 "roles": ["overview"]},
     "thumbnail": {"title": "Thumbnail (PNG)",
@@ -546,6 +569,11 @@ def main() -> int:
     notes, counts = read_views(set(raw))
     sizes, tiledb = read_listing()
 
+    # How many items link each preview, so its description can say so.
+    shared = collections.Counter(
+        a["href"] for item, _ in raw.values()
+        for key, a in item["assets"].items() if key == "preview")
+
     by_year: dict[str, list[dict]] = collections.defaultdict(list)
     missing: list[str] = []
     year_mismatch = 0
@@ -555,7 +583,7 @@ def main() -> int:
             year_mismatch += 1
         cid = cfg.collection_id(year)
         by_year[year].append(transform_item(item, cid, notes[iid], sizes,
-                                            tiledb, missing))
+                                            tiledb, missing, shared))
     if missing:
         fail(f"{len(missing)} asset hrefs name no object in the bucket"
              f" listing, e.g. {missing[0]}")

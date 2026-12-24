@@ -37,6 +37,24 @@ def nav_line(rel_json: str) -> str:
             f"[Hosting repository]({cfg.SOURCE_COOP_PAGE})")
 
 
+COMPLEX = ("SLC", "SICD", "CPHD")
+DETECTED = ("GEO", "GEC", "SIDD", "CSI")
+
+
+def md(text: str) -> str:
+    """Upstream text made inert in Markdown: one line, no markup, no fences.
+
+    Use-case titles, stack names and capital names come from the upstream
+    STAC. Escaping them keeps an upstream edit from adding a link, a table
+    cell or a code block (and so a query that tests/test_queries.py would
+    run) to the published docs.
+    """
+    text = " ".join(str(text).split())
+    for ch in "\\`*_[]|<>#":
+        text = text.replace(ch, "\\" + ch)
+    return text
+
+
 def items_url(cid: str) -> str:
     return f"{cfg.PUBLIC_BASE}/{cid}/items.parquet"
 
@@ -75,19 +93,26 @@ def use_case_table(items: list[dict]) -> str:
         for u in i["properties"]["capella:use_cases"]:
             c[u] += 1
     return table(["Use case (upstream view)", "Items"],
-                 [[u, n] for u, n in sorted(c.items(), key=lambda x: -x[1])])
+                 [[md(u), n] for u, n in sorted(c.items(), key=lambda x: -x[1])])
 
 
 def collection_description(year: str, items: list[dict], meta: dict) -> str:
     n_col = len(collects(items))
     contest = sum(1 for i in items if i["properties"]["capella:ieee_data_contest_2026"])
+    present = {i["properties"]["sar:product_type"] for i in items}
+    cplx = [p for p in COMPLEX if p in present]
+    det = [p for p in DETECTED if p in present]
+    kinds = []
+    if cplx:
+        kinds.append("complex " + " or ".join(cplx))
+    if det:
+        kinds.append("detected " + " or ".join(det))
     text = (
         f"{len(items):,} SAR products from {n_col:,} collects that the "
         f"[Capella Space](https://www.capellaspace.com/) X-band constellation "
         f"acquired in {year}, from the "
         f"[Capella Space Open Data]({cfg.AWS_REGISTRY_PAGE}) archive. Each item "
-        "is one product of one collect: complex SLC, SICD or CPHD, or a "
-        "geocoded GEO, GEC or SIDD amplitude image. The files stay in "
+        f"is one product of one collect: {', or '.join(kinds)}. The files stay in "
         "Capella's public AWS bucket, and this catalog links to them in place. ")
     if contest:
         text += (f"{contest:,} of the items belong to the IEEE GRSS 2026 data "
@@ -123,7 +148,7 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
         "",
         f"The first collect of {year} starts at {s[0]} and the last ends at "
         f"{s[1]}. {len(platforms)} satellites contributed: "
-        f"{', '.join(f'`{p}`' for p in platforms)}.",
+        f"{', '.join(md(p) for p in platforms)}.",
         "",
         "Products per imaging mode. One collect yields several products, so "
         "the item count is larger than the collect count.",
@@ -150,7 +175,7 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
     if stacks:
         lines += [f"InSAR stacks with items in {year}, from the upstream "
                   "InSAR use case (`capella:insar_stack`): "
-                  + ", ".join(stacks) + ".", ""]
+                  + ", ".join(md(x) for x in stacks) + ".", ""]
     if contest:
         lines += [f"{len(contest):,} items belong to the IEEE GRSS 2026 Data "
                   "Analysis Contest stacks (`capella:ieee_data_contest_2026`). "
@@ -170,7 +195,8 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
             ["`metadata`", "Capella bucket", "Capella's extended metadata JSON "
              "(not for SICD, SIDD and CPHD, which carry it in the file)."],
             ["`preview`", "Capella bucket", "A reduced-resolution amplitude "
-             "COG. Products of one collect share one preview."],
+             "COG. The products of one collect usually link the same file; "
+             "the asset description says how many."],
             ["`thumbnail`", "Capella bucket", "A PNG quicklook."],
             ["`tiledb`", "Capella bucket", f"A TileDB array of the product. "
              f"{tiledb:,} items in {year} have one."],
@@ -219,9 +245,9 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
         "validate` still rejects them, because the overview blocks are not "
         "stored smallest first. Range reads work. A strict COG reader can "
         "refuse them.",
-        "- The SLC, SICD and CPHD products are in radar (slant-range) "
-        "geometry. Their items have no `proj:code`, and the item geometry is "
-        "an approximate ground footprint.",
+        "- The SLC, SICD, SIDD and CPHD items have no `proj:code`. Their "
+        "item geometry is an approximate ground footprint. Read the "
+        "product's own metadata for its geometry.",
         "- The bucket serves CORS to any origin, but it does not expose "
         "`Content-Range` or `Content-Length` to browser scripts.",
         "",
@@ -232,9 +258,32 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
 def collection_agents(year: str, coll: dict, items: list[dict]) -> str:
     cid = coll["id"]
     url = items_url(cid)
-    epsg = collections.Counter(i["properties"].get("proj:code") for i in items
-                               if i["properties"]["sar:product_type"] in ("GEO", "GEC"))
-    top_epsg = ", ".join(f"`{e}` ({n})" for e, n in epsg.most_common(3))
+    geo = [i for i in items if i["properties"]["sar:product_type"] in ("GEO", "GEC")]
+    codes = collections.Counter(i["properties"].get("proj:code") for i in geo)
+    no_code = codes.pop(None, 0)
+    utm = sum(n for c, n in codes.items()
+              if c.startswith(("EPSG:326", "EPSG:327")) and c not in ("EPSG:32661", "EPSG:32761"))
+    other = {c: n for c, n in codes.items()
+             if not (c.startswith(("EPSG:326", "EPSG:327"))
+                     and c not in ("EPSG:32661", "EPSG:32761"))}
+    top = ", ".join(f"`{c}` ({n})" for c, n in codes.most_common(3))
+    crs_note = (f"- {len(geo):,} GEO and GEC items in {year}. {utm:,} are in a "
+                f"WGS 84 UTM zone (`EPSG:326xx` or `EPSG:327xx`). The most "
+                f"common codes are {top}.")
+    if other:
+        crs_note += " Other codes: " + ", ".join(
+            f"`{c}` ({n})" for c, n in sorted(other.items())) + "."
+    if no_code:
+        crs_note += (f" {no_code} have no `proj:code`; read the CRS from the "
+                     "GeoTIFF itself.")
+    crs_note += " A query across scenes must not assume one CRS."
+    has_vv = any("VV" in i["assets"] for i in items)
+    if has_vv:
+        href = 'coalesce(assets."HH".href, assets."VV".href)'
+        size = 'coalesce(assets."HH"."file:size", assets."VV"."file:size")'
+    else:
+        href = 'assets."HH".href'
+        size = 'assets."HH"."file:size"'
     sample = next(i for i in items if i["properties"]["sar:product_type"] == "GEO")
     lines = [
         f"# AGENTS.md: {coll['title']}",
@@ -269,20 +318,19 @@ def collection_agents(year: str, coll: dict, items: list[dict]) -> str:
         "ORDER BY \"sar:product_type\";",
         "```",
         "",
-        "Geocoded amplitude GeoTIFF hrefs and their UTM zones, largest first:",
+        "The five largest GEO GeoTIFFs, with their CRS:",
         "",
         "```sql",
-        "SELECT id, \"proj:code\", assets.\"HH\".href AS href,",
-        "       assets.\"HH\".\"file:size\" AS bytes",
+        f"SELECT id, \"proj:code\", {href} AS href,",
+        f"       {size} AS bytes",
         f"FROM read_parquet('{url}')",
-        "WHERE \"sar:product_type\" = 'GEO' AND assets.\"HH\".href IS NOT NULL",
+        "WHERE \"sar:product_type\" = 'GEO'",
         "ORDER BY bytes DESC LIMIT 5;",
         "```",
         "",
         "## This year's data",
         "",
-        f"- The GEO and GEC products of {year} are in UTM. The most common "
-        f"codes are {top_epsg}. A query across scenes must not assume one CRS.",
+        crs_note,
     ]
     n_vv = sum(1 for i in items if "VV" in i["assets"])
     if n_vv:
@@ -301,6 +349,18 @@ def collection_agents(year: str, coll: dict, items: list[dict]) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def mode_result(items: list[dict]) -> str:
+    by = collections.defaultdict(lambda: [set(), 0])
+    for i in items:
+        p = i["properties"]
+        by[p["sar:instrument_mode"]][0].add(p["capella:collect_id"])
+        by[p["sar:instrument_mode"]][1] += 1
+    rows = sorted(([m, len(c), n] for m, (c, n) in by.items()),
+                  key=lambda r: -r[1])
+    return table(["mode", "collects", "items"],
+                 [[r[0], f"{r[1]:,}", f"{r[2]:,}"] for r in rows])
 
 
 def root_readme(root: dict, by_year: dict, counts: dict) -> str:
@@ -336,7 +396,7 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "",
         "## Collects by imaging mode",
         "",
-        "This query reads the six item indexes at once:",
+        f"This query reads the {len(years)} item indexes at once:",
         "",
         "```sql",
         "SELECT \"sar:instrument_mode\" AS mode,",
@@ -345,6 +405,10 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         f"FROM read_parquet([\n  {urls}\n], union_by_name = true)",
         "GROUP BY mode ORDER BY collects DESC;",
         "```",
+        "",
+        "The result for this build, computed from the same items:",
+        "",
+        mode_result(all_items),
         "",
         "Read the [catalog agent guide](AGENTS.md) before you write your own "
         "queries.",

@@ -71,7 +71,7 @@ def browser_url(rel_path: str) -> str:
 
 # --------------------------------------------------------------------------
 # Styles. One source layer of footprint polygons and one of centre points,
-# both in footprints.pmtiles (tools/build_indexes.sh). The point layer keeps
+# both in footprints.pmtiles (tools/build_indexes.py). The point layer keeps
 # small footprints visible at world zoom. Each style colors both layers with
 # the same expression, and the fill layer carries the legend.
 # --------------------------------------------------------------------------
@@ -88,7 +88,20 @@ MODE_PALETTES = {
     "2025": ["#6a3d9a", "#b15928", "#1f9fb4"],
     "2026": ["#c51b7d", "#4d9221", "#2c7fb8"],
 }
+# A year with no palette above, such as the first build of a new year, gets
+# one of these by year number, so a refresh never stops on a missing key.
+FALLBACK_PALETTES = [
+    ["#8c510a", "#01665e", "#c51b7d"],
+    ["#b2182b", "#2166ac", "#4d9221"],
+    ["#762a83", "#1b7837", "#e08214"],
+]
 ORBIT_PALETTE = ["#e66101", "#5e3c99"]
+
+
+def mode_palette(year: str) -> list[str]:
+    if year in MODE_PALETTES:
+        return MODE_PALETTES[year]
+    return FALLBACK_PALETTES[int(year) % len(FALLBACK_PALETTES)]
 # step expression: below 25 degrees, 25 to 35, 35 to 45, 45 and above.
 INCIDENCE_BANDS = ["#fef0d9", 25, "#fdcc8a", 35, "#fc8d59", 45, "#d7301f"]
 
@@ -119,7 +132,7 @@ def _step(field: str) -> list:
 
 def style_doc(cid: str, year: str, style_id: str) -> dict:
     if style_id == "imaging-mode":
-        color = _match("instrument_mode", MODE_VALUES, MODE_PALETTES[year])
+        color = _match("instrument_mode", MODE_VALUES, mode_palette(year))
     elif style_id == "orbit-direction":
         color = _match("orbit_state", ORBIT_VALUES, ORBIT_PALETTE)
     else:

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Offline checks of tools/build.py on a small upstream fixture.
+
+Covers the guarantees the gates over the full build cannot see: the view
+reconciliation, overlapping use cases, InSAR stacks, the subset views, the
+missing-asset record, the projection upgrade, the id check, and the roles,
+sizes and hrefs of product assets.
+
+Run: python3 tests/test_build.py
+"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import build  # noqa: E402
+import site_config as cfg  # noqa: E402
+
+HOST = "https://capella-open-data.s3.amazonaws.com/"
+errors: list[str] = []
+
+
+def check(cond: bool, msg: str) -> None:
+    if not cond:
+        errors.append(msg)
+
+
+def item(iid: str, collect: str, epsg=None) -> dict:
+    parts = iid.split("_")
+    mode = {"SP": "spotlight", "SM": "stripmap"}[parts[2]]
+    props = {
+        "datetime": "2024-05-01T10:00:00Z", "platform": "capella-9",
+        "sar:product_type": parts[3], "sar:polarizations": [parts[4]],
+        "sar:instrument_mode": mode, "capella:collect_id": collect,
+        "proj:shape": [10, 20],
+    }
+    if epsg:
+        props["proj:epsg"] = epsg
+    key = f"data/2024/5/1/{iid}/{iid}.tif"
+    return {
+        "type": "Feature", "stac_version": "1.0.0", "id": iid,
+        "stac_extensions": [cfg.PROJ_EXT_OLD],
+        "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]},
+        "bbox": [0, 0, 1, 1], "properties": props, "links": [],
+        "assets": {parts[4]: {"href": HOST + key, "type": "image/tiff; application=geotiff",
+                              "roles": ["data"]},
+                   "preview": {"href": HOST + f"data/2024/5/1/{collect}_preview.tif",
+                               "type": "image/tiff", "roles": ["overview"]}},
+    }
+
+
+def write(path: Path, obj: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj))
+
+
+def collection(title: str, item_hrefs: list[str], children: list[str] = ()) -> dict:
+    links = [{"rel": "item", "href": h} for h in item_hrefs]
+    links += [{"rel": "child", "href": c} for c in children]
+    return {"type": "Collection", "title": title, "links": links}
+
+
+A_GEO = "CAPELLA_C09_SP_GEO_HH_20240501100000_20240501100010"
+A_SLC = "CAPELLA_C09_SP_SLC_HH_20240501100000_20240501100010"
+B_SICD = "CAPELLA_C09_SM_SICD_VV_20240501110000_20240501110010"
+IDS = [A_GEO, A_SLC, B_SICD]
+
+
+def fixture(src: Path, product_view_ids=IDS) -> None:
+    day = src / build.DATE_VIEW / "capella-open-data-2024" / "m" / "d"
+    write(day / A_GEO / f"{A_GEO}.json", item(A_GEO, "A", epsg=32633))
+    write(day / A_SLC / f"{A_SLC}.json", item(A_SLC, "A"))
+    write(day / B_SICD / f"{B_SICD}.json", item(B_SICD, "B"))
+
+    def href(i):
+        return f"../../{build.DATE_VIEW}/x/{i}/{i}.json"
+    write(src / build.FULL_VIEWS[0] / "p" / "collection.json",
+          collection("P", [href(i) for i in product_view_ids]))
+    write(src / build.FULL_VIEWS[1] / "m" / "collection.json",
+          collection("M", [href(i) for i in IDS]))
+    uc = src / build.USE_CASE_VIEW
+    write(uc / "other" / "collection.json", collection("Other", [href(A_GEO), href(A_SLC)]))
+    write(uc / "disaster" / "collection.json",
+          collection("Disaster Reponse", [href(A_GEO)]))
+    # InSAR: a site linked as a child, with an extra folder level under it.
+    write(uc / "insar" / "collection.json",
+          collection("InSAR", [], ["./site/collection.json"]))
+    write(uc / "insar" / "site" / "collection.json", collection("Etna,  Italy", []))
+    write(uc / "insar" / "site" / "deep" / "sicd" / "collection.json",
+          collection("Etna SICD", [href(B_SICD)]))
+    write(src / build.CAPITAL_VIEW / "rome" / "collection.json",
+          collection("Rome", [href(B_SICD)]))
+    write(src / build.CONTEST_VIEW / "collection.json", collection("IEEE", [href(A_GEO)]))
+
+
+def expect_fail(fn, what: str) -> None:
+    try:
+        fn()
+    except SystemExit:
+        return
+    errors.append(f"{what}: expected the build to fail")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    src = Path(tmp) / "upstream-stac"
+    fixture(src)
+    build.SRC = src
+    raw = build.read_date_view()
+    check(sorted(raw) == sorted(IDS), f"date view ids {sorted(raw)}")
+    notes, counts = build.read_views(set(raw))
+    check(notes[A_GEO]["use_cases"] == {"Other", "Disaster Response"},
+          f"A_GEO use cases {notes[A_GEO]['use_cases']}")
+    check(notes[B_SICD]["use_cases"] == {"InSAR"}, f"B use cases {notes[B_SICD]['use_cases']}")
+    check(notes[B_SICD]["insar_stack"] == "Etna, Italy",
+          f"B stack {notes[B_SICD]['insar_stack']!r}")
+    check(notes[B_SICD]["capital"] == "Rome", "B capital")
+    check(notes[A_GEO]["contest"] and not notes[A_SLC]["contest"], "contest flags")
+    check(counts[build.USE_CASE_VIEW]["item links"] == 4, "use-case link count")
+
+    # A product-type view that lacks an item must stop the build.
+    src2 = Path(tmp) / "upstream-bad"
+    fixture(src2, product_view_ids=[A_GEO, A_SLC])
+    build.SRC = src2
+    expect_fail(lambda: build.read_views(set(build.read_date_view())),
+                "product-type view missing an item")
+
+    # Transform: href kept, size from the listing, roles, projection v2.
+    geo = raw[A_GEO][0]
+    geo["_upstream_path"] = "x.json"
+    key = f"data/2024/5/1/{A_GEO}/{A_GEO}.tif"
+    missing: list[str] = []
+    out = build.transform_item(geo, "capella-sar-2024", notes[A_GEO], {key: 1234},
+                               set(), missing, {})
+    hh = out["assets"]["HH"]
+    check(hh["href"] == HOST + key, f"href rewritten to {hh['href']}")
+    check(hh["file:size"] == 1234, "file:size from the listing")
+    check(hh["roles"] == ["data", "source"], f"roles {hh['roles']}")
+    check(out["properties"]["proj:code"] == "EPSG:32633", "proj:epsg to proj:code")
+    check("proj:epsg" not in out["properties"], "proj:epsg kept")
+    check(cfg.PROJ_EXT in out["stac_extensions"]
+          and cfg.PROJ_EXT_OLD not in out["stac_extensions"], "projection extension")
+    check(out["properties"]["capella:use_cases"] == ["Disaster Response", "Other"],
+          "use cases sorted onto the item")
+    check(len(missing) == 1 and "preview" in missing[0],
+          f"the preview has no listing entry and must be recorded: {missing}")
+
+    bad = json.loads(json.dumps(raw[A_SLC][0]))
+    bad["properties"]["sar:product_type"] = "GEO"
+    expect_fail(lambda: build.check_id(bad), "id that disagrees with sar:product_type")
+    bad = json.loads(json.dumps(raw[A_SLC][0]))
+    bad["id"] = "CAPELLA_C09_SP_SLC_HH_1_2') OR 1=1 --"
+    expect_fail(lambda: build.check_id(bad), "id with SQL in it")
+
+    # A year with no configured palette still gets styles.
+    cfg.write_styles(Path(tmp) / "styles", "capella-sar-2031", "2031")
+    check((Path(tmp) / "styles" / "imaging-mode.json").exists(), "fallback palette")
+
+for e in errors:
+    print(f"error  {e}")
+if errors:
+    raise SystemExit(1)
+print("OK: build reconciles views and transforms items as documented")

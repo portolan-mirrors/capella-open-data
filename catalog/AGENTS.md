@@ -66,9 +66,11 @@ with rasterio.open(href) as src:
 - **The data asset key is the polarization.** HH items have `assets.HH`, VV
   items have `assets.VV`. Use
   `coalesce(assets."HH".href, assets."VV".href)`.
-- **Mixed geometry.** GEO, GEC and CSI products are projected (UTM, given in
-  `proj:code`). SLC, SICD, SIDD and CPHD are in radar geometry and have no
-  map projection. Their item footprint is approximate.
+- **Mixed geometry.** GEO, GEC and CSI items give their CRS in `proj:code`.
+  Most codes are WGS 84 UTM zones, but not all: some polar scenes use UPS
+  South (`EPSG:32761`), and a few items have no `proj:code`. SLC, SICD, SIDD
+  and CPHD items have no `proj:code`. Their footprint is approximate. Read
+  the product file's own metadata for its geometry.
 - **Shared previews.** The products of one collect link the same `preview`
   and `thumbnail` files, named after the GEO product. CSI items have their
   own.
@@ -89,10 +91,12 @@ with rasterio.open(href) as src:
   `data` with `source`.
 - **TileDB.** The `tiledb` asset is a directory prefix, not a file. Open it
   with TileDB at the `s3://` URI in the asset description.
-- **CSI.** The 12 colorized subaperture items keep their files under
-  `capella-beta-imagery/`, not `data/`.
-- **No checksums.** `file:size` comes from the bucket listing. The mirror
-  computes no checksum, because the 32.6 TB of products are not downloaded.
+- **CSI.** Some colorized subaperture items keep their files under
+  `capella-beta-imagery/` and others under `data/`. Take the path from the
+  asset href.
+- **No checksums on product files.** `file:size` comes from the bucket
+  listing. The mirror computes no checksum for the product files, because it
+  does not download them.
 
 ## Structure
 
