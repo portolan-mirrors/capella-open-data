@@ -49,7 +49,6 @@ def check_collection(cpath: Path, exempt: list | None = None) -> list[str]:
     coll = json.loads(cpath.read_text())
     ids = item_ids(cdir)
     if not ids:
-        print(f"exempt {cdir.name}: no items (a single-file collection)")
         if exempt is not None:
             exempt.append(cdir.name)
         return []
@@ -61,9 +60,12 @@ def check_collection(cpath: Path, exempt: list | None = None) -> list[str]:
     # index this test reads, so a link to some other file cannot pass.
     base = f"{cfg.PUBLIC_BASE}/{cdir.name}/collection.json"
     want = items_url(cdir.name)
-    if not any(urljoin(base, str(a.get("href", ""))) == want
-               for a in coll.get("assets", {}).values()):
-        errors.append(f"{cdir.name}: collection.json has no asset resolving to {want}")
+    # The asset key is `items`: tools/sync.py reads that key when it archives.
+    href = coll.get("assets", {}).get("items", {}).get("href")
+    if href is None:
+        errors.append(f"{cdir.name}: collection.json has no `items` asset")
+    elif urljoin(base, str(href)) != want:
+        errors.append(f"{cdir.name}: the `items` asset ({href}) does not resolve to {want}")
     schema = pq.read_schema(index)
     missing = REQUIRED - set(schema.names)
     if missing:
@@ -110,6 +112,12 @@ def self_test() -> list[str]:
         if not check_collection(tree(tmp, "far", ["A", "B"],
                                      "https://example.org/far/items.parquet")):
             bad.append("an asset pointing elsewhere passed")
+        renamed = tree(tmp, "renamed", ["A", "B"], "./items.parquet")
+        c = json.loads(renamed.read_text())
+        c["assets"] = {"index": c["assets"]["items"], "items": {"href": "./other.parquet"}}
+        renamed.write_text(json.dumps(c))
+        if not check_collection(renamed):
+            bad.append("a wrong `items` href passed behind another asset")
         if not check_collection(tree(tmp, "short", ["A"], "./items.parquet")):
             bad.append("a missing row passed")
         abs_ok = tree(tmp, "absok", ["A", "B"], items_url("absok"))
@@ -136,6 +144,8 @@ def main() -> int:
         return 1
     exempt: list[str] = []
     errors = [e for c in colls for e in check_collection(c, exempt)]
+    for name in exempt:
+        print(f"exempt {name}: no items (a single-file collection)")
     for e in errors:
         print(f"error  {e}")
     if errors:
