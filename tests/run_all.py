@@ -13,6 +13,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 TESTS = [
+    "test_build.py",
+    "test_build_indexes.py",
     "test_links.py",
     "test_publish.py",
     "test_upload_data.py",

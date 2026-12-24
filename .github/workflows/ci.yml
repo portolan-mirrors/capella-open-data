@@ -35,13 +35,20 @@ jobs:
           python -m pip install pyflakes
           pyflakes tools/*.py tests/*.py
 
-      # The published catalog is generated. Build it from the upstream STAC
-      # (about 60 MB of public JSON) before the gates read it. The derived
-      # parquet and PMTiles are not built here; CI_LIGHT exempts them.
+      # The published catalog is generated. Build all of it, the item
+      # indexes and footprint tiles included, from the upstream STAC (about
+      # 60 MB of public JSON) before the gates read it.
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q tippecanoe
+          python -m pip install stac-geoparquet pyarrow
+
       - name: Build the catalog
         run: |
           tools/fetch_upstream.sh
           python3 tools/build.py
+          python3 tools/build_indexes.py
 
       # CI_LIGHT exempts asset hrefs with a data suffix from the link check.
       # The checkout holds the metadata and not the bytes. Structural links
