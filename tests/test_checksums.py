@@ -57,8 +57,10 @@ class FakeS3:
                                          "Size": len(objs[k][0])} for k in part]}
         return P()
 
-    def get_object(self, Bucket, Key):
+    def get_object(self, Bucket, Key, IfMatch=None):
         self.gets.append(Key)
+        if IfMatch is not None and IfMatch != f'"{self.objects[Key][1]}"':
+            raise IOError("412 Precondition Failed")
         short = self.short.get(Key, 0) > 0
         if short:
             self.short[Key] -= 1
@@ -122,6 +124,19 @@ with tempfile.TemporaryDirectory() as tmp:
     check("data/e.tif" not in rows, "a failed object is not recorded")
     fake = FakeS3(objs3, {})
     check(run(fake, table) == 0 and fake.gets == ["data/e.tif"], "the rerun hashes only the failure")
+
+    # Replaced between the listing and the read: the GET is bound to the
+    # listed ETag, so the new bytes are never recorded under the old one.
+    fake = FakeS3({"data/r.tif": (b"rrrr", "old")}, {})
+    real_get = fake.get_object
+
+    def swapped(Bucket, Key, IfMatch=None):
+        fake.objects[Key] = (b"RRRR", "new")
+        return real_get(Bucket, Key, IfMatch)
+    fake.get_object = swapped
+    rtable = Path(tmp) / "race.parquet"
+    check(run(fake, rtable) == 1, "a replaced object fails the run")
+    check("data/r.tif" not in ck.read_table(rtable), "no digest recorded under a stale ETag")
 
     # The guard refuses a bootstrap-sized job.
     fake = FakeS3({"data/z.tif": (b"z" * 10, "e7")}, {})

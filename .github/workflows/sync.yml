@@ -152,9 +152,10 @@ jobs:
         if: steps.publish.outputs.go == 'true'
         run: python3 tests/test_queries.py --live
 
-      # Git must never record an archive the bucket lacks.
+      # Git must never record an archive the bucket lacks, also when only
+      # the listing digest moved and nothing was published.
       - name: Verify the recorded archives are published
-        if: steps.publish.outputs.go == 'true'
+        if: steps.prepare.outputs.state_changed == 'true' || steps.publish.outputs.go == 'true'
         run: python3 tools/sync.py verify
 
   # Git records every version. This job holds the only repository write

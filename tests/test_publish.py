@@ -434,9 +434,9 @@ with tempfile.TemporaryDirectory() as tmp:
     _publish.remote_index = lambda *a, **k: {}
     _publish.aws_session = lambda config: object()
     real_pending = _publish.pending_sync_changes
-    real_unuploaded = _publish.unuploaded_archives
+    real_unuploaded = _publish.missing_archives
     _publish.pending_sync_changes = lambda *a: []
-    _publish.unuploaded_archives = lambda *a, **k: []
+    _publish.missing_archives = lambda *a, **k: []
     argv = sys.argv
     try:
         for FAIL_DATA in (False, True):
@@ -461,7 +461,7 @@ with tempfile.TemporaryDirectory() as tmp:
         _publish.collect_uploads, _publish.load_config = real_collect, real_load
         _publish.upload_all = real_upload_all
         _publish.pending_sync_changes = real_pending
-        _publish.unuploaded_archives = real_unuploaded
+        _publish.missing_archives = real_unuploaded
 
 # --- wrapped gateway errors (this repository) --------------------------------
 # upload_file raises S3UploadFailedError from the ClientError that carries
@@ -506,6 +506,8 @@ with tempfile.TemporaryDirectory() as tmp:
     rep, st = Path(tmp) / "sync-collections.json", Path(tmp) / "state.json"
     st.write_text('{"collections": {"a": {"items_digest": "1", "source_updated": "t"},'
                   ' "b": {"items_digest": "2", "source_updated": "t"}}}')
+    import hashlib as _h
+    (Path(tmp) / "state.sha256").write_text(_h.sha256(st.read_bytes()).hexdigest() + "\n")
     check(_publish.pending_sync_changes(rep, st) != [], "a missing build report blocks")
     rep.write_text('{"a": {"items_digest": "1", "source_updated": "t"},'
                    ' "b": {"items_digest": "2", "source_updated": "t"}}')
@@ -518,14 +520,20 @@ with tempfile.TemporaryDirectory() as tmp:
     check(_publish.pending_sync_changes(rep, st) == ["b: in the state only"],
           "a build missing a recorded year blocks")
 
-    arch = Path(tmp) / "archive"
-    write(arch / "c" / "versions" / "2026-12-24.parquet", "12345")
-    check(_publish.unuploaded_archives({}, "p", arch) == ["p/c/versions/2026-12-24.parquet"],
-          "an archive missing from the bucket blocks")
-    check(_publish.unuploaded_archives({"p/c/versions/2026-12-24.parquet": (5, "e")}, "p", arch) == [],
-          "an uploaded archive passes")
-    check(_publish.unuploaded_archives({"p/c/versions/2026-12-24.parquet": (4, "e")}, "p", arch) != [],
-          "a truncated archive blocks")
+    # The fingerprint: a build from another state is refused.
+    (Path(tmp) / "state.sha256").write_text(_h.sha256(st.read_bytes()).hexdigest() + "\n")
+    rep.write_text('{"a": {"items_digest": "1", "source_updated": "t"},'
+                   ' "b": {"items_digest": "2", "source_updated": "t"}}')
+    check(_publish.pending_sync_changes(rep, st) == [], "same state, same build: passes")
+    st.write_text(st.read_text().replace('"t"}}}', '"t", "versions": []}}}'))
+    check(_publish.pending_sync_changes(rep, st) != [], "a state that moved on blocks")
+
+    st.write_text('{"collections": {"c": {"versions": [{"label": "2026-12-24", '
+                  '"file:size": 5, "file:checksum": "x"}]}}}')
+    key = "p/c/versions/2026-12-24.parquet"
+    check(_publish.missing_archives({}, "p", st) == [key], "a recorded archive missing blocks")
+    check(_publish.missing_archives({key: (5, "e")}, "p", st) == [], "a published archive passes")
+    check(_publish.missing_archives({key: (4, "e")}, "p", st) == [key], "a truncated archive blocks")
 
 if errors:
     print("\n".join(f"error  {e}" for e in errors))

@@ -424,9 +424,19 @@ def pending_sync_changes(path: Path | None = None,
         return [f"{path.name} is missing; run tools/build.py"]
     if not state_path.exists():
         return [f"{state_path} is missing"]
+    import hashlib
+    fp = path.parent / "state.sha256"
+    now = hashlib.sha256(state_path.read_bytes()).hexdigest()
+    if not fp.exists() or fp.read_text().strip() != now:
+        return ["the build was made from another sync/state.json; rebuild"]
     changes = json.loads(path.read_text())
-    state = json.loads(state_path.read_text())["collections"]
+    full = json.loads(state_path.read_text())
+    state = full["collections"]
     out = []
+    table = path.parent / "catalog" / "checksums.parquet"
+    want = full.get("checksums_digest")
+    if want and (not table.exists() or hashlib.sha256(table.read_bytes()).hexdigest() != want):
+        out.append("checksums.parquet differs from the table sync/state.json records")
     for c in sorted(set(changes) | set(state)):
         ch, st = changes.get(c), state.get(c)
         if ch is None or st is None:
@@ -438,20 +448,21 @@ def pending_sync_changes(path: Path | None = None,
     return out
 
 
-def unuploaded_archives(index: dict, prefix: str, root: Path | None = None) -> list[str]:
-    """Archives staged by tools/sync.py prepare that the bucket lacks.
-
-    Publishing replaces each changed items.parquet, so its archive must be
-    in the bucket first (tools/upload_data.py --confirm)."""
-    base = root or ROOT / "build" / "archive"
-    if not base.is_dir():
+def missing_archives(index: dict, prefix: str, state_path: Path | None = None) -> list[str]:
+    """Archives sync/state.json records that the bucket lacks or has at
+    another size. The state is the record, so the check holds even when the
+    local staging directory (build/archive/) was cleaned."""
+    import json
+    state_path = state_path or ROOT / "sync" / "state.json"
+    if not state_path.exists():
         return []
     missing = []
-    for f in sorted(base.rglob("*.parquet")):
-        key = f"{prefix.rstrip('/')}/{f.relative_to(base).as_posix()}".lstrip("/")
-        got = index.get(key)  # (size, etag), from remote_index
-        if got is None or got[0] != f.stat().st_size:
-            missing.append(key)
+    for cid, c in sorted(json.loads(state_path.read_text())["collections"].items()):
+        for v in c.get("versions", []):
+            key = f"{prefix.rstrip('/')}/{cid}/versions/{v['label']}.parquet".lstrip("/")
+            got = index.get(key)  # (size, etag), from remote_index
+            if got is None or got[0] != int(v["file:size"]):
+                missing.append(key)
     return missing
 
 
@@ -502,11 +513,12 @@ def main() -> int:
     if args.confirm:
         # This repository: never replace an index before its archive landed.
         idx = index if index else remote_index(bucket, prefix, config)
-        missing = unuploaded_archives(idx, prefix)
+        missing = missing_archives(idx, prefix)
         if missing:
-            print("these staged archives are not in the bucket yet:\n  "
-                  + "\n  ".join(missing) + "\nRun tools/upload_data.py "
-                  "--confirm first.", file=sys.stderr)
+            print("these archives that sync/state.json records are not in "
+                  "the bucket:\n  " + "\n  ".join(missing) + "\nRun "
+                  "tools/upload_data.py --confirm first, or see README.md "
+                  "on recovery.", file=sys.stderr)
             return 1
     changed = [u for u in uploads if args.force or not is_unchanged(u, index)]
 

@@ -203,8 +203,8 @@ def collect_agents(cid: str, collect: str, members: list[dict]) -> str:
         f"# AGENTS.md: collect {collect}", "",
         f"The {plural(len(members), 'item')} here "
         + ("is a product" if len(members) == 1 else "are products")
-        + " of one acquisition. "
-        "Query them through the collection's item index, not one by one:", "",
+        + " of one acquisition. Query this collect through the collection's "
+        "item index:", "",
         "```sql",
         "SELECT id, \"sar:product_type\", \"sar:polarizations\"",
         f"FROM read_parquet('{items_url(cid)}')",
@@ -597,7 +597,7 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "products:",
         "",
         table(["Product", "What it is", "Map-projected"], [
-            [f"`{p}`", PRODUCT_LABEL[p], "yes: `proj:code` when the item has one, else the file's own CRS"
+            [f"`{p}`", PRODUCT_LABEL[p], "yes: `proj:code` when it is a projected code; for `EPSG:6326` (a datum code) or no code, the file's own CRS"
              if p in ("GEO", "GEC", "CSI") else "no"] for p in PRODUCT_ORDER]),
         "",
         "The [SAR Imagery Products Guide](" + CAPELLA_PRODUCTS_DOC + ") "
@@ -661,6 +661,17 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "sets differ. Counts from this build:",
         "",
         views,
+        claim_check(
+            "(SELECT view, CASE WHEN view LIKE '%capital%' THEN cap WHEN view LIKE "
+            "'%contest%' THEN con ELSE n END AS ids FROM (SELECT count(*) AS n, "
+            "count(*) FILTER (WHERE \"capella:capital\" IS NOT NULL) AS cap, "
+            "count(*) FILTER (WHERE \"capella:ieee_data_contest_2026\") AS con "
+            "FROM read_parquet([" + ", ".join(f"'{items_url(cfg.collection_id(y))}'" for y in years)
+            + "], union_by_name = true)) CROSS JOIN (VALUES "
+            + ", ".join(f"('{k}')" for k, v in counts.items() if isinstance(v, dict))
+            + ") AS v(view))",
+            {"view": "view"}, {"ids": "any_value(ids)::INT"},
+            [(k, v["unique ids"]) for k, v in counts.items() if isinstance(v, dict)]),
         "",
         "The use-case view links more items than it holds, because "
         "an item can sit in more than one use case. The capital and contest "

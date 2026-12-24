@@ -81,12 +81,17 @@ def write_table(rows: list[dict], path: Path | None = None) -> None:
     tmp.replace(path)
 
 
-def sha256_of(s3, key: str, size: int, attempts: int = 5) -> str:
+def sha256_of(s3, key: str, size: int, etag: str | None = None,
+              attempts: int = 5) -> str:
+    """Stream one object through sha256. With `etag`, the GET is bound to
+    the listed version (IfMatch), so an object replaced between the listing
+    and the read fails instead of recording new bytes under the old ETag."""
     for attempt in range(1, attempts + 1):
         try:
             h = hashlib.sha256()
             n = 0
-            body = s3.get_object(Bucket=BUCKET, Key=key)["Body"]
+            kw = {"IfMatch": f'"{etag}"'} if etag else {}
+            body = s3.get_object(Bucket=BUCKET, Key=key, **kw)["Body"]
             for chunk in body.iter_chunks(CHUNK):
                 h.update(chunk)
                 n += len(chunk)
@@ -137,7 +142,7 @@ def main() -> int:
     start = time.time()
 
     def work(o):
-        o = dict(o, sha256=sha256_of(s3, o["key"], o["size"]))
+        o = dict(o, sha256=sha256_of(s3, o["key"], o["size"], o["etag"]))
         with lock:
             done.append(o)
             state["bytes"] += o["size"]

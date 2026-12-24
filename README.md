@@ -161,14 +161,15 @@ Things the sync does not do:
   Re-render a year's thumbnail by hand when it gains many collects.
 - A failed run never commits. If it failed before `tools/publish.py` ran
   (in the gates or the archive upload), the bucket still holds the old
-  indexes: rerun the workflow. If it failed later, the bucket can be ahead
-  of git. The run saved the state it published from as the `sync-state`
-  artifact. Copy it to `sync/state.json` and run `tools/sync.py verify`. If
-  every recorded archive is published, commit the file, then run the
-  workflow with `force` and `republish`, which uploads only the bytes that
-  differ. If verify fails, do not commit it: rerun the workflow from the old
-  state instead. Until the state is fixed, the next prepare stops at the
-  archive check, so it cannot archive the wrong file.
+  indexes: rerun the workflow. `tools/publish.py` refuses to replace any
+  index until every archive the state records is in the bucket, so if the
+  run failed later, its archives are there and the bucket can be ahead of
+  git. The run saved the state it published from as the `sync-state`
+  artifact. Copy it to `sync/state.json` and run `tools/sync.py verify`. A
+  network error there is not a verdict; run it again. When it passes, commit
+  the file, then run the workflow with `force` and `republish`, which
+  uploads only the bytes that differ. If it reports an archive whose bytes
+  differ, something else wrote to the bucket: find it before going on.
 - The first full hash of the archive is a bootstrap, done by hand on a
   machine in us-west-2 (`tools/checksums.py --workers 16`), and published
   with the catalog. The workflow passes `--max-tb 2`, so a runner that finds

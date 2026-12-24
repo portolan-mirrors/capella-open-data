@@ -52,6 +52,7 @@ STATE = ROOT / "sync" / "state.json"
 INDEX_LIST = "@ITEM_INDEXES@"
 COLUMNS = "@COLUMNS@"
 CHANGES = ROOT / "build" / "sync-collections.json"
+FINGERPRINT = ROOT / "build" / "state.sha256"
 
 DATE_VIEW = "capella-open-data-by-datetime"
 FULL_VIEWS = ("capella-open-data-by-product-type",
@@ -364,9 +365,13 @@ def transform_item(item: dict, coll_id: str, note: dict,
             # requirement (PORTO-FMT-045); the GeoTIFFs are tiled with
             # internal overviews but fail a strict COG check.
             a["roles"] = ["data", "source"]
-            crs = (f"Its CRS is {p['proj:code']} (proj:code)."
-                   if p.get("proj:code") else
-                   "The item has no proj:code; read the CRS from the file.")
+            if p.get("proj:code") == "EPSG:6326":
+                crs = ("Its proj:code, EPSG:6326, is a datum code, not the "
+                       "raster's projection; read the CRS from the file.")
+            elif p.get("proj:code"):
+                crs = f"Its CRS is {p['proj:code']} (proj:code)."
+            else:
+                crs = "The item has no proj:code; read the CRS from the file."
             a["description"] = PRODUCT_DESCRIPTIONS[ptype].format(
                 pol=key, mode=mode, when=when, crs=crs).strip()
             if ptype == "CPHD":
@@ -758,6 +763,10 @@ def main() -> int:
     counts["tiledb arrays with no item"] = len(orphans)
     counts["asset hrefs with no object"] = len(missing)
 
+    # A failed build must not leave an older report that authorizes a
+    # publish of the half-written tree (tools/publish.py checks both).
+    for stale in (CHANGES, FINGERPRINT):
+        stale.unlink(missing_ok=True)
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(TRACKED, OUT, ignore=shutil.ignore_patterns(".gitkeep"))
@@ -852,6 +861,12 @@ def main() -> int:
         "tiledb_orphans": orphans}
     write_json(ROOT / "build" / "build-report.json", report)
     write_json(CHANGES, changes)
+    # The state this build was made from, byte for byte. publish.py
+    # refuses the build once sync/state.json moves on (a sync commit pulled
+    # after the build, a newer version or checksum table).
+    FINGERPRINT.write_text(
+        (hashlib.sha256(STATE.read_bytes()).hexdigest() if STATE.exists() else "none")
+        + "\n")
     print(json.dumps({"items": len(all_items), **report["items_per_year"],
                       "missing assets": len(missing),
                       "tiledb orphans": len(orphans)}))
