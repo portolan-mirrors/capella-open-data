@@ -44,7 +44,8 @@ jobs:
     # Only main publishes, and the commit job pushes to main.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # A day of new products can be tens of GB to stream through sha256.
+    timeout-minutes: 300
     permissions:
       contents: read
       id-token: write
@@ -117,6 +118,16 @@ jobs:
           CI_LIGHT: "1"
         run: python3 tests/run_all.py
 
+      # Saved before any bucket write, so a run that fails after it
+      # published still leaves the state it published from.
+      - name: Keep the prepared state
+        if: steps.prepare.outputs.state_changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sync-state
+          path: sync/state.json
+          retention-days: 30
+
       # Requested after the build and the gates, so the token covers only
       # the uploads. The role trusts every portolan-mirrors repository.
       - name: Assume the Source Cooperative write role
@@ -141,18 +152,11 @@ jobs:
         if: steps.publish.outputs.go == 'true'
         run: python3 tests/test_queries.py --live
 
-      - name: Keep the state for the commit job
-        if: steps.prepare.outputs.state_changed == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: sync-state
-          path: sync/state.json
-          retention-days: 30
-
   # Git records every version. This job holds the only repository write
-  # token, and no cloud credentials. If it fails after a publish, the bucket
-  # is ahead of git; the next prepare stops on the archive check until the
-  # saved state (the sync-state artifact) is committed by hand.
+  # token, and no cloud credentials. It runs only when the sync job
+  # succeeded. If the sync job failed after it started uploading, or this
+  # job fails, the bucket can be ahead of git: README.md says how to recover
+  # from the run's sync-state artifact.
   commit:
     needs: sync
     if: needs.sync.outputs.state_changed == 'true'

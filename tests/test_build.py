@@ -188,6 +188,38 @@ with tempfile.TemporaryDirectory() as tmp:
     d = out2["assets"]["HH"]["description"]
     check("no proj:code" in d and "Its CRS" not in d, f"no-CRS sentence: {d}")
 
+    # Checksums come from the table, and only while the size matches.
+    build.CHECKSUMS[key] = (1234, "ab" * 32)
+    out3 = build.transform_item(json.loads(json.dumps(geo)), "capella-sar-2024",
+                                notes[A_GEO], {key: 1234}, set(), [], {})
+    check(out3["assets"]["HH"].get("file:checksum") == "1220" + "ab" * 32, "checksum from the table")
+    out4 = build.transform_item(json.loads(json.dumps(geo)), "capella-sar-2024",
+                                notes[A_GEO], {key: 999}, set(), [], {})
+    check("file:checksum" not in out4["assets"]["HH"], "a stale checksum (size differs) is dropped")
+    build.CHECKSUMS.clear()
+
+    # A TileDB array is a link, not an asset.
+    out5 = build.transform_item(json.loads(json.dumps(geo)), "capella-sar-2024",
+                                notes[A_GEO], {key: 1}, {A_GEO}, [], {})
+    check("tiledb" not in out5["assets"], "no TileDB asset")
+    check(any(x.get("type") == "application/vnd.tiledb" and x["rel"] == "alternate"
+              for x in out5["links"]), "TileDB link")
+
+    # Items are grouped into one subcatalog per collect, with relative links
+    # that resolve from <collection>/<collect>/<id>/<id>.json.
+    groups = build.by_collect([out, raw[A_SLC][0], raw[B_SICD][0]])
+    check(sorted(groups) == sorted([UA, UB]) and len(groups[UA]) == 2, "grouped by collect")
+    sub = build.collect_catalog("capella-sar-2024", UA, groups[UA])
+    rels = {x["rel"]: x["href"] for x in sub["links"] if x["rel"] != "item"}
+    check(rels["parent"] == "../collection.json" and rels["root"] == "../../catalog.json",
+          f"subcatalog links {rels}")
+    check({"describedby", "agents"} <= set(rels), "subcatalog docs links")
+    check([x["href"] for x in sub["links"] if x["rel"] == "item"][0] == f"./{A_GEO}/{A_GEO}.json",
+          "GEO is listed first")
+    ilinks = {x["rel"]: x["href"] for x in out["links"]}
+    check(ilinks["root"] == "../../../catalog.json" and ilinks["parent"] == "../catalog.json"
+          and ilinks["collection"] == "../../collection.json", f"item links {ilinks}")
+
     # A year with no configured palette still gets styles.
     cfg.write_styles(Path(tmp) / "styles", "capella-sar-2031", "2031")
     check((Path(tmp) / "styles" / "imaging-mode.json").exists(), "fallback palette")

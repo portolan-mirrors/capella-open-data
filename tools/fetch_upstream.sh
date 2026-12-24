@@ -32,5 +32,18 @@ for prefix in data capella-beta-imagery; do
 done > "$OUT/data-listing.txt.tmp"
 mv "$OUT/data-listing.txt.tmp" "$OUT/data-listing.txt"
 
+# The sha256 of every product file, as last published. tools/checksums.py
+# hashes only what is new or replaced since. A local table is kept: it may
+# be newer than the published one.
+if [ ! -f "$OUT/checksums.parquet" ]; then
+  if curl -fsS --retry 3 -o "$OUT/checksums.parquet.tmp" \
+      "https://data.source.coop/portolan-mirrors/capella-open-data/checksums.parquet"; then
+    mv "$OUT/checksums.parquet.tmp" "$OUT/checksums.parquet"
+  else
+    rm -f "$OUT/checksums.parquet.tmp"
+    echo "no published checksums.parquet; tools/checksums.py will hash everything"
+  fi
+fi
+
 date -u +%Y-%m-%dT%H:%M:%SZ > "$OUT/fetched_at.txt"
 echo "fetched $(find "$OUT/upstream-stac" -type f | wc -l) STAC files at $(cat "$OUT/fetched_at.txt")"

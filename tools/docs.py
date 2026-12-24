@@ -87,6 +87,30 @@ def product_mode_table(items: list[dict]) -> str:
     return table(["Product"] + [MODE_LABEL[m] for m in modes] + ["Items"], rows)
 
 
+def claim_check(source: str, keys: dict[str, str], values: dict[str, str],
+                expected: list[tuple]) -> str:
+    """An HTML comment with a query that returns rows only when the table
+    beside it is wrong (the catalog grader's claim-check convention).
+    tests/test_queries.py runs it too and fails on any row.
+
+    `keys` and `values` map an alias to a SQL expression. The query groups
+    `source` by the keys and full-joins the expected rows (keys, then
+    values, in order), so a missing, extra or different group is a row."""
+    sel = ", ".join(f"{e} AS {a}" for a, e in [*keys.items(), *values.items()])
+
+    def lit(v):
+        return str(v) if isinstance(v, int) else "'" + str(v).replace("'", "''") + "'"
+    rows = ", ".join("(" + ", ".join(lit(v) for v in row) + ")" for row in expected)
+    cols = ", ".join(f"e_{a}" for a in [*keys, *values])
+    on = " AND ".join(f"t.{a} = e.e_{a}" for a in keys) or "true"
+    diff = " OR ".join(f"t.{a} IS DISTINCT FROM e.e_{a}" for a in values)
+    group = " GROUP BY ALL" if keys else ""
+    return ("<!-- claim check: rows mean the table above is wrong\n"
+            f"WITH t AS (SELECT {sel} FROM {source}{group})\n"
+            f"SELECT * FROM t FULL OUTER JOIN (VALUES {rows}) AS e({cols})\n"
+            f"ON {on} WHERE {diff};\n-->")
+
+
 def use_case_table(items: list[dict]) -> str:
     c = collections.Counter()
     for i in items:
@@ -119,6 +143,69 @@ def collection_description(year: str, items: list[dict], meta: dict) -> str:
                  "contest stacks. ")
     text += "Read the [agent guide](AGENTS.md) before you query the item index."
     return text
+
+
+def collect_readme(cid: str, collect: str, sub: dict, members: list[dict]) -> str:
+    """A short README for one collect's subcatalog: what was acquired and
+    which products exist, all from the items."""
+    p = members[0]["properties"]
+    rows = []
+    for m in members:
+        mp = m["properties"]
+        data = next(a for a in m["assets"].values() if "source" in a.get("roles", []))
+        rows.append([f"[`{m['id']}`](./{m['id']}/{m['id']}.json)", mp["sar:product_type"],
+                     ",".join(mp["sar:polarizations"]),
+                     f"{data.get('file:size', 0) / 1e6:,.1f} MB"])
+    facts = [
+        ["Start", min(m["properties"]["datetime"] for m in members)],
+        ["Imaging mode", p["sar:instrument_mode"].replace("_", " ")],
+        ["Collection type", md(p.get("capella:collection_type") or "not given")],
+        ["Satellite", md(p["platform"])],
+        ["Orbit", md(p.get("sat:orbit_state") or "not given")],
+        ["Incidence angle", f"{p['view:incidence_angle']:.1f}°"
+         if isinstance(p.get("view:incidence_angle"), (int, float)) else "not given"],
+        ["Use cases", md(", ".join(p.get("capella:use_cases", [])) or "none")],
+    ]
+    for key, label in (("capella:capital", "Capital label"),
+                       ("capella:insar_stack", "InSAR stack")):
+        if p.get(key):
+            facts.append([label, md(p[key])])
+    return "\n".join([
+        f"# {md(sub['title'])}", "",
+        f"One Capella acquisition, `capella:collect_id` = `{collect}`, and "
+        f"the {len(members)} products made from it. Part of the "
+        f"[{cfg.collection_title(cid[-4:])}](../README.md) collection.", "",
+        table(["Field", "Value"], facts), "",
+        table(["Item", "Product", "Polarization", "Product file"], rows), "",
+        "The product files stay in Capella's public bucket. Credit Capella "
+        f"Space ([CC BY 4.0]({cfg.LICENSE_URL})).", ""])
+
+
+def collect_agents(cid: str, collect: str, members: list[dict]) -> str:
+    return "\n".join([
+        f"# AGENTS.md: collect {collect}", "",
+        f"The {len(members)} items here are products of one acquisition. "
+        "Query them through the collection's item index, not one by one:", "",
+        "```sql",
+        "SELECT id, \"sar:product_type\", \"sar:polarizations\"",
+        f"FROM read_parquet('{items_url(cid)}')",
+        f"WHERE \"capella:collect_id\" = '{collect}';",
+        "```", "",
+        "Read the [collection agent guide](../AGENTS.md) and the [catalog "
+        "agent guide](../../AGENTS.md) for the columns, quirks and recipes.", ""])
+
+
+def has_tiledb(item: dict) -> bool:
+    return any(link.get("type") == "application/vnd.tiledb" for link in item["links"])
+
+
+# Names of the non-UTM codes that occur, from the EPSG registry.
+CRS_NAMES = {
+    "EPSG:6326": "geographic WGS 84 ensemble, degrees, not a projection",
+    "EPSG:4326": "geographic WGS 84, degrees",
+    "EPSG:32661": "UPS North",
+    "EPSG:32761": "UPS South",
+}
 
 
 def per_collect(items: list[dict]) -> dict[str, list[dict]]:
@@ -198,6 +285,17 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
         f"The first collect starts at {s[0]} and the last ends at {s[1]}.",
         "",
         product_mode_table(items),
+        claim_check(
+            f"read_parquet('{items_url(cid)}')",
+            {"product": '"sar:product_type"', "mode": '"sar:instrument_mode"'},
+            {"items": "count(*)::INT"},
+            [(p, m, n) for (p, m), n in sorted(collections.Counter(
+                (i["properties"]["sar:product_type"],
+                 i["properties"]["sar:instrument_mode"]) for i in items).items())]),
+        claim_check(
+            f"read_parquet('{items_url(cid)}')", {},
+            {"items": "count(*)::INT", "collects": 'count(DISTINCT "capella:collect_id")::INT'},
+            [(len(items), len(collects(items)))]),
         "",
         "Collects per month:",
         "",
@@ -233,11 +331,22 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
                   "Analysis and Data Fusion technical committee organizes "
                   "the contest with Capella Space.", ""]
     if capitals:
-        lines += [f"## National capitals in {year}", "",
-                  "Collects per upstream capital label (`capella:capital`). "
-                  "A label can name more than one place; tell them apart by "
-                  "footprint: "
-                  + ", ".join(f"{md(k)} ({n})" for k, n in capitals) + ".", ""]
+        top = capitals[:10]
+        lines += [f"## The upstream capital view in {year}", "",
+                  f"Upstream's capital view labels {len(capitals):,} places this "
+                  "year (`capella:capital`). The labels are upstream's, and "
+                  "this mirror does not check them against a list of "
+                  "capitals. One label can cover two places of the same name; "
+                  "tell those apart by footprint. The most collected labels:", "",
+                  table(["Label", "Collects"], [[md(k), n] for k, n in top]), "",
+                  "Every label, with its collects:", "",
+                  "```sql",
+                  "SELECT \"capella:capital\" AS label,",
+                  "       count(DISTINCT \"capella:collect_id\") AS collects",
+                  f"FROM read_parquet('{items_url(cid)}')",
+                  "WHERE \"capella:capital\" IS NOT NULL",
+                  "GROUP BY label ORDER BY collects DESC, label;",
+                  "```", ""]
     lines += [
         "## Quickstart",
         "",
@@ -277,7 +386,7 @@ def collection_agents(year: str, coll: dict, items: list[dict],
     odd = sorted(i["id"] for i in geo
                  if i["properties"].get("proj:code") and not is_utm(i["properties"]["proj:code"]))
     vv = sum(1 for i in items if "VV" in i["assets"])
-    tiledb = sum(1 for i in items if "tiledb" in i["assets"])
+    tiledb = sum(1 for i in items if has_tiledb(i))
     cphd3 = sorted(i["id"] for i in items if "capella:cphd_shape" in i["properties"])
     csi = sorted(i["id"] for i in items if i["properties"]["sar:product_type"] == "CSI")
     biggest = max(per_collect(items).items(), key=lambda kv: (len(kv[1]), kv[0]))
@@ -296,11 +405,14 @@ def collection_agents(year: str, coll: dict, items: list[dict],
         "",
         f"## Coordinate systems in {year}",
         "",
-        f"- {len(geo):,} GEO and GEC items. {utm:,} use a WGS 84 UTM zone. "
-        "By code: " + ", ".join(f"`{c}` ({n})" for c, n in codes.most_common()) + ".",
+        f"- {len(geo):,} GEO and GEC items. {utm:,} use a WGS 84 UTM zone: "
+        + ", ".join(f"`{c}` ({n})" for c, n in codes.most_common() if is_utm(c)) + ".",
     ]
-    if odd:
-        lines.append("- Not UTM: " + ", ".join(f"`{x}`" for x in odd) + ".")
+    other = [(c, n) for c, n in codes.most_common() if not is_utm(c)]
+    if other:
+        lines.append("- Not UTM: " + ", ".join(
+            f"`{c}` ({n}{', ' + CRS_NAMES[c] if c in CRS_NAMES else ''})" for c, n in other)
+            + ". Items: " + ", ".join(f"`{x}`" for x in odd) + ".")
     if no_code:
         lines.append("- No `proj:code`; read the CRS from the GeoTIFF: "
                      + ", ".join(f"`{x}`" for x in no_code) + ".")
@@ -313,9 +425,10 @@ def collection_agents(year: str, coll: dict, items: list[dict],
                      "field, so a query that names it fails here. Use "
                      "`union_by_name = true` when you read it with other years.")
     if tiledb:
-        lines.append(f"- {tiledb:,} items have a `tiledb` asset.")
+        lines.append(f"- {tiledb:,} items link a TileDB array (`rel: alternate`, "
+                     "type `application/vnd.tiledb`).")
     else:
-        lines.append("- No item has a `tiledb` asset.")
+        lines.append("- No item links a TileDB array.")
     if cphd3:
         lines.append("- These CPHD items give a three-part shape, kept as "
                      "`capella:cphd_shape` instead of `proj:shape`: "
@@ -327,7 +440,8 @@ def collection_agents(year: str, coll: dict, items: list[dict],
         "",
         "## Recipe",
         "",
-        f"The collect with the most products in {year}, product by product:",
+        f"One of the collects with the most products in {year}, product by "
+        "product:",
         "",
         "```sql",
         "SELECT id, \"sar:product_type\", \"sar:polarizations\"",
@@ -338,6 +452,15 @@ def collection_agents(year: str, coll: dict, items: list[dict],
         "",
     ]
     return "\n".join(lines)
+
+
+def mode_rows(items: list[dict]) -> list[tuple]:
+    by = collections.defaultdict(lambda: [set(), 0])
+    for i in items:
+        p = i["properties"]
+        by[p["sar:instrument_mode"]][0].add(p["capella:collect_id"])
+        by[p["sar:instrument_mode"]][1] += 1
+    return [(m, len(c), n) for m, (c, n) in by.items()]
 
 
 def mode_result(items: list[dict]) -> str:
@@ -398,6 +521,13 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "The result for this build, computed from the same items:",
         "",
         mode_result(all_items),
+        claim_check(
+            "read_parquet([" + ", ".join(f"'{items_url(cfg.collection_id(y))}'"
+                                         for y in years) + "], union_by_name = true)",
+            {"mode": '"sar:instrument_mode"'},
+            {"collects": 'count(DISTINCT "capella:collect_id")::INT',
+             "items": "count(*)::INT"},
+            sorted(mode_rows(all_items))),
         "",
         "Read the [catalog agent guide](AGENTS.md) before you write your own "
         "queries.",
@@ -429,13 +559,14 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "",
         table(["Asset", "Where", "What"], [
             ["`HH` or `VV`", "Capella bucket", "The product file, keyed by "
-             "polarization. Roles `data` and `source`."],
+             "polarization. Roles `data` and `source`. `file:checksum` is the "
+             "sha2-256 multihash, computed by streaming the file once."],
             ["`metadata`", "Capella bucket", "Capella's extended metadata JSON "
              "(SLC, GEO, GEC and CSI items)."],
             ["`preview`", "Capella bucket", "A reduced-resolution amplitude "
              "COG. The products of one collect usually link the same file."],
             ["`thumbnail`", "Capella bucket", "A PNG quicklook."],
-            ["`tiledb`", "Capella bucket", "A TileDB array of the product, on "
+            ["TileDB link", "Capella bucket", "A TileDB array of the product, on "
              "some SLC, GEO and GEC items."],
             ["`items.parquet`", "this mirror", "Per collection: stac-geoparquet "
              "index, one row per item."],
@@ -456,12 +587,14 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "geometry is an approximate ground footprint.",
         "- The bucket serves CORS to any origin, but it does not expose "
         "`Content-Range` or `Content-Length` to browser scripts.",
-        "- Product files carry `file:size` from the bucket listing and no "
-        "checksum: the mirror does not download them.",
+        "- `file:checksum` on a product file is the digest the mirror "
+        "computed when it last saw the file. Capella can replace a file in "
+        "place; the next daily sync hashes it again.",
         "- The archive is not a time series of fixed sites. The InSAR and "
-        "contest stacks are the repeat coverage that upstream labels. Other "
-        "sites were also imaged more than once; find them by footprint "
-        "overlap.",
+        "contest stacks are the repeat coverage that upstream labels. To "
+        "look for more, compare the footprints of different "
+        "`capella:collect_id` values; products of one collect share a "
+        "footprint.",
         "",
         "## How the upstream views were merged",
         "",
@@ -478,7 +611,7 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "",
         f"{counts['tiledb arrays linked']:,} of the "
         f"{counts['tiledb arrays']:,} TileDB arrays in the bucket match an item"
-        f" and appear as its `tiledb` asset. The other "
+        f" and appear as its TileDB link (`rel: alternate`). The other "
         f"{counts['tiledb arrays with no item']:,} have no STAC item upstream, "
         "so this catalog does not list them.",
         "",

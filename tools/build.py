@@ -49,6 +49,8 @@ OUT = ROOT / "build" / "catalog"
 # collection, the digest of the items last published, when that version was
 # made, and the archived earlier versions of its item index.
 STATE = ROOT / "sync" / "state.json"
+INDEX_LIST = "@ITEM_INDEXES@"
+COLUMNS = "@COLUMNS@"
 CHANGES = ROOT / "build" / "sync-collections.json"
 
 DATE_VIEW = "capella-open-data-by-datetime"
@@ -69,10 +71,13 @@ def load(path: Path) -> dict:
         return json.load(fh)
 
 
+def json_text(obj: dict) -> str:
+    return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
+
+
 def write_json(path: Path, obj: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
-    path.write_text(text, encoding="utf-8")
+    path.write_text(json_text(obj), encoding="utf-8")
 
 
 def fail(msg: str) -> None:
@@ -189,6 +194,19 @@ def read_views(ids: set[str]) -> tuple[dict, dict]:
 
 
 MTIMES: dict[str, str] = {}
+# key -> (size, sha256 hex), from sources/checksums.parquet (tools/checksums.py)
+CHECKSUMS: dict[str, tuple[int, str]] = {}
+CHECKSUM_TABLE = ROOT / "sources" / "checksums.parquet"
+
+
+def read_checksums() -> None:
+    if not CHECKSUM_TABLE.exists():
+        print(f"note: {CHECKSUM_TABLE} is missing; product assets get no "
+              "file:checksum. Run tools/checksums.py.", file=sys.stderr)
+        return
+    import pyarrow.parquet as pq
+    for r in pq.read_table(CHECKSUM_TABLE).to_pylist():
+        CHECKSUMS[r["key"]] = (r["size"], r["sha256"])
 
 
 def read_listing() -> tuple[dict[str, int], set[str]]:
@@ -334,6 +352,9 @@ def transform_item(item: dict, coll_id: str, note: dict,
         k = https_key(a["href"])
         if k in sizes:
             a["file:size"] = sizes[k]
+            sha = CHECKSUMS.get(k)
+            if sha and sha[0] == sizes[k]:
+                a["file:checksum"] = "1220" + sha[1]
         else:
             missing.append(f"{item['id']} {key} {a['href']}")
         if key in POLARIZATIONS:
@@ -367,32 +388,32 @@ def transform_item(item: dict, coll_id: str, note: dict,
             a["description"] = "A small PNG quicklook of the collect."
         assets[key] = a
 
+    # A TileDB array is a directory of many objects, with no single size or
+    # digest, so it is a link, not an asset.
+    tiledb_link = []
     if item["id"] in tiledb:
-        assets["tiledb"] = {
-            "href": f"{cfg.UPSTREAM_DATA_BASE}data/tiledb/{item['id']}/",
-            "type": "application/octet-stream",
-            "title": "TileDB array of the same product",
-            "description": (
-                "A TileDB dense array directory, not a single file. Open it "
-                "with TileDB at s3://capella-open-data/data/tiledb/"
-                f"{item['id']} (anonymous access, region us-west-2)."),
-            "roles": ["data", "source"],
-        }
+        tiledb_link = [{
+            "rel": "alternate",
+            "href": f"s3://capella-open-data/data/tiledb/{item['id']}/",
+            "type": "application/vnd.tiledb",
+            "title": "TileDB array of the same product (a directory; open "
+                     "with TileDB, anonymous access, region us-west-2)",
+        }]
 
     up_path = item["_upstream_path"]
     links = [
-        {"rel": "root", "href": "../../catalog.json",
+        {"rel": "root", "href": "../../../catalog.json",
          "type": "application/json", "title": cfg.CATALOG_TITLE},
-        {"rel": "parent", "href": "../collection.json",
-         "type": "application/json"},
-        {"rel": "collection", "href": "../collection.json",
+        {"rel": "parent", "href": "../catalog.json",
+         "type": "application/json", "title": "The collect"},
+        {"rel": "collection", "href": "../../collection.json",
          "type": "application/json"},
         {"rel": "derived_from", "href": cfg.UPSTREAM_STAC_BASE + up_path,
          "type": "application/geo+json",
          "title": "Upstream STAC item (Capella Open Data)"},
         {"rel": "license", "href": cfg.LICENSE_URL, "type": "text/html",
          "title": "Creative Commons Attribution 4.0 International"},
-    ]
+    ] + tiledb_link
 
     out = {
         "type": "Feature",
@@ -475,10 +496,6 @@ ITEM_ASSETS = {
     "thumbnail": {"title": "Thumbnail (PNG)",
                   "description": "A small PNG quicklook of the collect.",
                   "type": "image/png", "roles": ["thumbnail"]},
-    "tiledb": {"title": "TileDB array of the same product",
-               "description": "A TileDB array directory. Some SLC, GEO and "
-                              "GEC items have one.",
-               "type": "application/octet-stream", "roles": ["data", "source"]},
 }
 
 
@@ -504,19 +521,22 @@ def merge_links(existing: list[dict], generated: list[dict]) -> list[dict]:
 
 
 def items_digest(items: list[dict]) -> str:
-    """sha256 over the canonical JSON of the items, in id order. Equal
-    digests mean the collection's published items did not change."""
+    """sha256 over the items as write_json serializes them, in id order.
+    Equal digests mean the published item files are byte for byte the same.
+    A key reorder upstream counts as a change, because it changes the
+    published bytes."""
     h = hashlib.sha256()
     for it in sorted(items, key=lambda i: i["id"]):
-        h.update(json.dumps(it, sort_keys=True, separators=(",", ":")).encode())
-        h.update(b"\n")
+        h.update(json_text(it).encode())
     return h.hexdigest()
 
 
 def source_updated(items: list[dict]) -> str | None:
-    """The newest LastModified of the collection's product files."""
+    """The newest LastModified of the collection's product files: the
+    assets with the `source` role, not previews, thumbnails or sidecars."""
     times = [MTIMES[k] for it in items for a in it["assets"].values()
-             if (k := https_key(a["href"])) in MTIMES]
+             if "source" in a.get("roles", [])
+             and (k := https_key(a["href"])) in MTIMES]
     return max(times) if times else None
 
 
@@ -541,6 +561,64 @@ def version_assets(cid: str, versions: list[dict]) -> dict:
     return out
 
 
+def by_collect(items: list[dict]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = collections.defaultdict(list)
+    for it in items:
+        out[it["properties"]["capella:collect_id"]].append(it)
+    return out
+
+
+def collect_start(members: list[dict]) -> str:
+    return min(m["properties"]["datetime"] for m in members)
+
+
+def collect_title(members: list[dict]) -> str:
+    p = members[0]["properties"]
+    when = collect_start(members)[:16].replace("T", " ")
+    place = p.get("capella:capital") or p.get("capella:insar_stack")
+    return (f"{p['sar:instrument_mode'].replace('_', ' ').capitalize()} collect, "
+            f"{when} UTC, {p['platform']}" + (f", {place}" if place else "")
+            + f" ({len(members)} products)")
+
+
+def collect_catalog(cid: str, collect: str, members: list[dict]) -> dict:
+    """One subcatalog per collect: the products made from one acquisition."""
+    members = sorted(members, key=lambda m: (PRODUCT_RANK.get(
+        m["properties"]["sar:product_type"], 99), m["id"]))
+    kinds = ", ".join(m["properties"]["sar:product_type"] for m in members)
+    links = [
+        {"rel": "root", "href": "../../catalog.json", "type": "application/json",
+         "title": cfg.CATALOG_TITLE},
+        {"rel": "parent", "href": "../collection.json", "type": "application/json"},
+        {"rel": "self", "href": f"{cfg.PUBLIC_BASE}/{cid}/{collect}/catalog.json",
+         "type": "application/json"},
+        {"rel": "describedby", "href": "./README.md", "type": "text/markdown",
+         "title": "Collect README"},
+        {"rel": "agents", "href": "./AGENTS.md", "type": "text/markdown",
+         "title": "Collect agent guide"},
+    ]
+    for m in members:
+        mp = m["properties"]
+        links.append({"rel": "item", "href": f"./{m['id']}/{m['id']}.json",
+                      "type": "application/geo+json",
+                      "title": f"{mp['sar:product_type']} "
+                               f"{','.join(mp['sar:polarizations'])}"})
+    return {
+        "type": "Catalog", "stac_version": cfg.STAC_VERSION,
+        "stac_extensions": [cfg.PORTOLAN_SCHEMA],
+        "id": f"{cid}-{collect}",
+        "title": collect_title(members),
+        "description": (f"The products of Capella collect `{collect}` "
+                        f"(`capella:collect_id`): {kinds}. Each is one item. "
+                        "See the collection's agent guide for how to read them."),
+        "links": links,
+    }
+
+
+PRODUCT_RANK = {p: i for i, p in enumerate(
+    ["GEO", "GEC", "SIDD", "CSI", "SLC", "SICD", "CPHD"])}
+
+
 def build_collection(year: str, items: list[dict], updated: str,
                      versions: list[dict] | None = None) -> dict:
     cid = cfg.collection_id(year)
@@ -556,9 +634,10 @@ def build_collection(year: str, items: list[dict], updated: str,
          "title": "Creative Commons Attribution 4.0 International"},
         {"rel": "via", "href": cfg.AWS_REGISTRY_PAGE, "type": "text/html",
          "title": "Capella Space Open Data on the Registry of Open Data on AWS"},
-        {"rel": "canonical", "href": cfg.UPSTREAM_STAC_ROOT,
+        {"rel": "canonical",
+         "href": f"{cfg.UPSTREAM_STAC_BASE}{DATE_VIEW}/capella-open-data-{year}/catalog.json",
          "type": "application/json",
-         "title": "Upstream static STAC catalog (Capella Space)"},
+         "title": f"Upstream static STAC catalog for {year} (Capella Space)"},
         {"rel": "describedby", "href": "./README.md", "type": "text/markdown",
          "title": "Collection README"},
         {"rel": "agents", "href": "./AGENTS.md", "type": "text/markdown",
@@ -569,14 +648,11 @@ def build_collection(year: str, items: list[dict], updated: str,
          "pmtiles:layers": ["collects", "collect_centres"]},
     ]
     links += nav_links(f"{cid}/collection.json")
-    for it in sorted(items, key=lambda i: (i["properties"]["datetime"], i["id"])):
-        ip = it["properties"]
-        pol = ",".join(ip["sar:polarizations"])
-        links.append({"rel": "item", "href": f"./{it['id']}/{it['id']}.json",
-                      "type": "application/geo+json",
-                      "title": f"{ip['sar:product_type']} {pol}, "
-                               f"{ip['sar:instrument_mode'].replace('_', ' ')}"
-                               f", {ip['datetime'][:16].replace('T', ' ')} UTC"})
+    for collect, members in sorted(by_collect(items).items(),
+                                   key=lambda kv: (collect_start(kv[1]), kv[0])):
+        links.append({"rel": "child", "href": f"./{collect}/catalog.json",
+                      "type": "application/json",
+                      "title": collect_title(members)})
 
     assets = {
         "items": {
@@ -588,14 +664,18 @@ def build_collection(year: str, items: list[dict], updated: str,
                            "DuckDB; the AGENTS.md has recipes.",
             "roles": ["collection-mirror"],
         },
-        "thumbnail": {
+    }
+    # A year that a sync discovers has no rendered thumbnail until a
+    # maintainer renders one (tools/thumbnails.sh). Declare it only when it
+    # exists, so a new year does not publish a dangling link.
+    if (TRACKED / cid / "thumbnail.png").exists():
+        assets["thumbnail"] = {
             "href": "./thumbnail.png", "type": "image/png",
             "title": f"Collect footprints, {year}",
             "description": "The default style (imaging mode) over a "
                            "basemap, framed on the collection extent.",
             "roles": ["thumbnail"],
-        },
-    }
+        }
     for i, st in enumerate(cfg.STYLES):
         roles = ["style", "default"] if i == 0 else ["style"]
         assets[f"style-{st['id']}"] = {
@@ -645,6 +725,7 @@ def main() -> int:
                 raw[iid][0]["_upstream_path"] = str(path.relative_to(SRC))
     notes, counts = read_views(set(raw))
     sizes, tiledb = read_listing()
+    read_checksums()
 
     # How many items link each preview, so its description can say so.
     shared = collections.Counter(
@@ -681,6 +762,24 @@ def main() -> int:
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(TRACKED, OUT, ignore=shutil.ignore_patterns(".gitkeep"))
+    # The checksum table is published beside the catalog, so a fresh build
+    # (CI, a new checkout) starts from it (tools/fetch_upstream.sh).
+    if CHECKSUM_TABLE.exists():
+        shutil.copy2(CHECKSUM_TABLE, OUT / "checksums.parquet")
+    # The root agent guide is written by hand, except its list of item
+    # indexes, which follows the years the build found.
+    agents = (OUT / "AGENTS.md").read_text(encoding="utf-8")
+    if INDEX_LIST not in agents:
+        fail(f"catalog/AGENTS.md lost its {INDEX_LIST} placeholder")
+    if COLUMNS not in agents:
+        fail(f"catalog/AGENTS.md lost its {COLUMNS} placeholder")
+    props = sorted({k for its in by_year.values() for it in its for k in it["properties"]})
+    agents = agents.replace(INDEX_LIST, ",\n  ".join(
+        f"'{docs.items_url(cfg.collection_id(y))}'" for y in sorted(by_year)))
+    agents = agents.replace(COLUMNS, docs.table(["Column", "Meaning"], [
+        [f"`{c}`", cfg.COLUMN_NOTES.get(c, "New upstream field, not yet described.")]
+        for c in cfg.TOP_COLUMNS + props]))
+    (OUT / "AGENTS.md").write_text(agents, encoding="utf-8")
 
     years = sorted(by_year)
     # A collection whose items did not change keeps the `updated` of the
@@ -692,17 +791,37 @@ def main() -> int:
         prev = state["collections"].get(cid, {})
         digest = items_digest(by_year[year])
         same = prev.get("items_digest") == digest
+        src = source_updated(by_year[year])
         changes[cid] = {"items_digest": digest, "changed": not same,
+                        # The items are the same, but a product file was
+                        # replaced in place: republish the collection
+                        # without a new version of its index.
+                        "meta_changed": same and prev.get("source_updated") != src,
+                        "source_updated": src,
                         "updated": prev["updated"] if same else updated,
                         "items": len(by_year[year])}
+    gone = sorted(set(state["collections"]) - {cfg.collection_id(y) for y in years})
+    if gone:
+        # Dropping the child link would hide a published year. A maintainer
+        # decides what a vanished year means; the sync does not.
+        fail(f"no upstream items for {', '.join(gone)}, which the sync state "
+             "records as published. See README.md, 'How this mirror stays "
+             "current'.")
     root_updated = max(c["updated"] for c in changes.values())
     counts["fetched_at"] = root_updated
     for year in years:
         items = by_year[year]
         cid = cfg.collection_id(year)
         cdir = OUT / cid
-        for it in items:
-            write_json(cdir / it["id"] / f"{it['id']}.json", it)
+        for collect, members in by_collect(items).items():
+            sub = collect_catalog(cid, collect, members)
+            write_json(cdir / collect / "catalog.json", sub)
+            (cdir / collect / "README.md").write_text(
+                docs.collect_readme(cid, collect, sub, members), encoding="utf-8")
+            (cdir / collect / "AGENTS.md").write_text(
+                docs.collect_agents(cid, collect, members), encoding="utf-8")
+            for it in members:
+                write_json(cdir / collect / it["id"] / f"{it['id']}.json", it)
         coll = build_collection(year, items, changes[cid]["updated"],
                                 state["collections"].get(cid, {}).get("versions"))
         write_json(cdir / "collection.json", coll)

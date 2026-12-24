@@ -6,7 +6,9 @@
 
 Each ```sql fence runs in DuckDB against the published item indexes. A block
 fails when it errors or returns no rows, and the run fails when it finds no
-SQL at all. The network and a published catalog are needed, so
+SQL at all. Each claim-check comment (`<!-- claim check: ... -->`, written
+by tools/docs.py beside a generated table) fails when it returns any row,
+so a published table that no longer matches the data fails the check. The network and a published catalog are needed, so
 tests/run_all.py does not run this. .github/workflows/docs-check.yml runs the
 --live form on a schedule; that form reads the published docs from
 public_base, so it checks what readers see.
@@ -84,6 +86,15 @@ def local_docs(base: Path) -> list[tuple[str, str]]:
     return [(str(d.relative_to(base)), d.read_text()) for d in docs]
 
 
+CLAIM = re.compile(r"<!--\s*claim check:[^\n]*\n(.*?)-->", re.S)
+
+
+def extract_claims(text: str) -> list[str]:
+    """Claim-check queries: HTML comments that return rows only when the
+    claim beside them is wrong."""
+    return CLAIM.findall(text.replace("\r\n", "\n"))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true",
@@ -119,6 +130,21 @@ def main() -> int:
                 print(f"error  {where}: returned no rows")
             else:
                 print(f"ok     {where}: {len(rows)} rows")
+        for n, sql in enumerate(extract_claims(text), start=1):
+            ran += 1
+            where = f"{name} claim {n}"
+            try:
+                rows = con.execute(sql).fetchall()
+            except duckdb.Error as exc:
+                failures += 1
+                print(f"error  {where}: " + str(exc).splitlines()[0])
+                continue
+            if rows:
+                failures += 1
+                print(f"error  {where}: the claim is wrong; {len(rows)} rows "
+                      f"disprove it, e.g. {rows[0]}")
+            else:
+                print(f"ok     {where}: holds")
     print(f"\n{ran} queries in {len(docs)} documents, {failures} failed")
     if ran == 0:
         print("error  no SQL blocks found; the docs lost their examples")

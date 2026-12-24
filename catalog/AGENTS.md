@@ -14,17 +14,13 @@ tiles, and the docs.
 
 ## How to read it
 
-Query the item indexes, not the item JSON. One query reads every year:
+Query the item indexes, not the item JSON. One query reads every year (the
+build lists the years it published):
 
 ```sql
 SELECT "sar:product_type" AS product, count(*) AS items
 FROM read_parquet([
-  'https://data.source.coop/portolan-mirrors/capella-open-data/capella-sar-2021/items.parquet',
-  'https://data.source.coop/portolan-mirrors/capella-open-data/capella-sar-2022/items.parquet',
-  'https://data.source.coop/portolan-mirrors/capella-open-data/capella-sar-2023/items.parquet',
-  'https://data.source.coop/portolan-mirrors/capella-open-data/capella-sar-2024/items.parquet',
-  'https://data.source.coop/portolan-mirrors/capella-open-data/capella-sar-2025/items.parquet',
-  'https://data.source.coop/portolan-mirrors/capella-open-data/capella-sar-2026/items.parquet'
+  @ITEM_INDEXES@
 ], union_by_name = true)
 GROUP BY product ORDER BY items DESC;
 ```
@@ -46,11 +42,19 @@ with rasterio.open(href) as src:
     small = src.read(1, out_shape=(src.height // 32, src.width // 32))
 ```
 
+## Columns of the item index
+
+One row per item. Property columns keep their STAC names.
+
+@COLUMNS@
+
 ## Join keys
 
-- `capella:collect_id` joins the items made from one acquisition. Most collects
-  have six products (SLC, GEO, GEC, SICD, SIDD, CPHD). A few spotlight collects
-  add a CSI product. All products of a collect fall in the same year.
+- `capella:collect_id` joins the items made from one acquisition. A collect
+  has up to six products (SLC, GEO, GEC, SICD, SIDD, CPHD), and a few
+  spotlight collects add a CSI product. Many collects have only some of
+  them, such as SLC and GEO: the year's README counts products per mode.
+  All products of a collect fall in the same year.
 - `id` is unique across the catalog. Its parts are
   `CAPELLA_<satellite>_<mode>_<product>_<polarization>_<start>_<end>`. The
   mode code is `SP` (spotlight), `SS` (sliding spotlight) or `SM` (stripmap).
@@ -68,7 +72,9 @@ with rasterio.open(href) as src:
   `coalesce(assets."HH".href, assets."VV".href)`.
 - **Mixed geometry.** GEO, GEC and CSI items give their CRS in `proj:code`.
   Most codes are WGS 84 UTM zones, but not all: some polar scenes use UPS
-  South (`EPSG:32761`), and a few items have no `proj:code`. SLC, SICD, SIDD
+  South (`EPSG:32761`), a few items say `EPSG:6326` (geographic WGS 84, in
+  degrees, not a projection), and a few have no `proj:code`. Each year's
+  agent guide lists them. SLC, SICD, SIDD
   and CPHD items have no `proj:code`. Their footprint is approximate. Read
   the product file's own metadata for its geometry.
 - **Shared previews.** The products of one collect link the same `preview`
@@ -89,8 +95,9 @@ with rasterio.open(href) as src:
   ([sample results](https://github.com/portolan-mirrors/capella-open-data/blob/main/docs/cog-sample.md)). Range
   reads work. Their asset type is plain GeoTIFF, and their role is
   `data` with `source`.
-- **TileDB.** The `tiledb` asset is a directory prefix, not a file. Open it
-  with TileDB at the `s3://` URI in the asset description.
+- **TileDB.** A TileDB array is a directory prefix, not a file, so it is a
+  link (`rel: alternate`, type `application/vnd.tiledb`), not an asset. Open
+  it with TileDB at the link's `s3://` URI.
 - **CSI.** Some colorized subaperture items keep their files under
   `capella-beta-imagery/` and others under `data/`. Take the path from the
   asset href.
@@ -99,14 +106,19 @@ with rasterio.open(href) as src:
   `items` asset of each collection is the current index. A `version-<date>`
   asset (role `archive`) is an earlier index that a sync replaced. Use it to
   reproduce an older result.
-- **No checksums on product files.** `file:size` comes from the bucket
-  listing. The mirror computes no checksum for the product files, because it
-  does not download them.
+- **Checksums.** `file:size` comes from the bucket listing. `file:checksum`
+  is the sha2-256 multihash of the bytes, computed by streaming each file
+  once; `checksums.parquet` at the catalog root has every digest by object
+  key. Verify a download against it. A file Capella replaced after the last
+  sync can differ until the next sync.
 
 ## Structure
 
-Each collection holds one directory per item, with the item JSON inside.
-Links are relative, except `self` on the root and on each collection.
+Each collection holds one subcatalog per collect
+(`<collection>/<capella:collect_id>/catalog.json`), and each subcatalog holds
+the collect's products as items (`<collect>/<item id>/<item id>.json`). Links
+are relative, except `self` on the root, the collections and the
+subcatalogs. The item index rows carry absolute links.
 Styles read `footprints.pmtiles`, which has two layers: `collects` (one
 footprint polygon per collect) and `collect_centres` (one point per collect,
 drawn below zoom 7). Their attributes are `collect_id`, `instrument_mode`,

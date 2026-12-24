@@ -307,10 +307,19 @@ def status_of(exc) -> int | None:
 
 
 def is_transient(exc) -> bool:
-    """Worth another attempt: a gateway status, or a lost connection."""
-    if status_of(exc) in RETRY_STATUS:
-        return True
-    return any(t.__name__ in RETRY_EXCEPTIONS for t in type(exc).__mro__)
+    """Worth another attempt: a gateway status, or a lost connection.
+
+    boto3's upload_file wraps a ClientError in S3UploadFailedError, so the
+    status sits on a cause in the chain. Walk the chain."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if status_of(exc) in RETRY_STATUS:
+            return True
+        if any(t.__name__ in RETRY_EXCEPTIONS for t in type(exc).__mro__):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def remote_index(
@@ -399,6 +408,17 @@ def upload_all(session, bucket: str, uploads: list[Upload], config: dict[str, st
     return failures
 
 
+def pending_sync_changes(path: Path | None = None) -> list[str]:
+    """Collections that build/sync-collections.json marks as changed."""
+    import json
+    path = path or ROOT / "build" / "sync-collections.json"
+    if not path.exists():
+        return []
+    changes = json.loads(path.read_text())
+    return sorted(c for c, v in changes.items()
+                  if v.get("changed") or v.get("meta_changed"))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Sync the published directory to object storage, 1:1.",
@@ -422,6 +442,17 @@ def main() -> int:
         for value in stale:
             print(f"  {value}")
         print("\nEdit write_prefix and public_base, then see SETUP.md.")
+        return 1
+
+    # This repository: a build whose items differ from sync/state.json would
+    # replace a published item index without archiving it. Only
+    # tools/sync.py prepare may fold such a change into the state.
+    pending = pending_sync_changes()
+    if pending:
+        print("these collections changed since the sync state was written: "
+              + ", ".join(pending) + "\nRun tools/sync.py prepare (or the "
+              "sync workflow), which archives the outgoing indexes, then "
+              "publish.", file=sys.stderr)
         return 1
 
     bucket, prefix = split_s3_uri(config["write_prefix"])

@@ -49,15 +49,25 @@ build regenerates them from the upstream STAC.
 ## Rebuild and publish
 
 ```bash
-tools/fetch_upstream.sh                      # sources/: upstream STAC, bucket listing
-python3 tools/build.py                       # build/catalog/: STAC and docs
 PY=~/.local/share/uv/tools/portolan-cli/bin/python
+tools/fetch_upstream.sh                      # sources/: upstream STAC, listing, checksum table
+$PY tools/checksums.py                       # sha256 of new or replaced product files
+$PY tools/build.py                           # build/catalog/: STAC and docs
 $PY tools/build_indexes.py                   # items.parquet, footprints.pmtiles, checksums
 $PY tests/run_all.py                         # gates: tests, links, rashid, STAC schemas
 ```
 
-`tools/build_indexes.py` needs stac-geoparquet and pyarrow (both in the
-portolan-cli tool environment) and tippecanoe.
+`tools/build.py` and `tools/checksums.py` need pyarrow, and
+`tools/build_indexes.py` needs stac-geoparquet, pyarrow and tippecanoe. The
+portolan-cli tool environment has the Python packages.
+
+`file:checksum` on each product asset comes from `checksums.parquet`: the
+sha256 of every object under `data/` and `capella-beta-imagery/` (TileDB
+arrays aside), with its key, ETag and size. It is published at the catalog
+root, and `tools/fetch_upstream.sh` starts from the published copy.
+`tools/checksums.py` streams through sha256 only the objects whose ETag or
+size changed. The first run streamed the whole archive, 32.5 TB, in about
+ten hours with 16 streams in us-west-2.
 
 After a style change, re-render the thumbnails with `tools/thumbnails.sh`
 and look at each image. Then run `tools/build.py` and
@@ -66,7 +76,11 @@ bytes, and run the gates again. Commit the images.
 
 `tools/build.py` reads `sync/state.json`. A year whose items match the
 recorded digest keeps its recorded `updated`, so it rebuilds byte for byte.
-After a change to the build or the docs, publish it by hand. CI writes to
+After a change to the docs or the styles, publish it by hand.
+`tools/publish.py` refuses to publish a build whose items differ from the
+state (new imagery, or a build change that alters items), because that would
+replace an item index without archiving it. Run
+`tools/sync.py prepare` first, or the sync workflow with `force`. CI writes to
 the real bucket (`write_prefix` in `catalog.publish.yaml`) with the org OIDC
 role. A maintainer writes through the Source Cooperative gateway with
 `source-coop` CLI credentials. The dry run uses the same interpreter,
@@ -95,16 +109,18 @@ runs daily at 06:40 UTC, with no person or agent in the loop:
 
 1. **Probe.** `tools/sync.py probe` lists `stac/`, `data/` and
    `capella-beta-imagery/` anonymously (about 35 LIST requests for about
-   34,000 objects) and hashes every key, ETag and size. When the hash equals
+   34,000 objects) and hashes every key, ETag, size and LastModified. When the hash equals
    `upstream_digest` in `sync/state.json`, the run ends. It downloads nothing.
-2. **Prepare.** `tools/sync.py prepare` fetches the STAC and the listing and
-   builds. The build hashes each year's items and compares the hash with the
+2. **Prepare.** `tools/sync.py prepare` fetches the STAC, the listing and
+   the published checksum table, hashes the new and replaced product files,
+   and builds. The build hashes each year's items and compares the hash with the
    state, so it knows which years changed. For each changed year it
    downloads the published `items.parquet`, checks it against the published
    `file:checksum`, and stages it as `<year>/versions/<date>.parquet`. It
    writes the new state and builds again, with the new `updated` and a
-   `version-<date>` archive asset for each staged index. Unchanged years
-   rebuild byte for byte.
+   `version-<date>` archive asset for each staged index. A year whose items
+   are the same but whose product files were replaced in place gets only its
+   new `capella:source_updated`. Unchanged years rebuild byte for byte.
 3. **Gate.** `tests/run_all.py`, the same gates as `ci.yml`.
 4. **Publish.** The job assumes the org role
    `arn:aws:iam::939788573396:role/source-coop-portolan-mirrors` through
@@ -131,12 +147,20 @@ Things the sync does not do:
   a malformed id, or a product type or imaging-mode view that disagrees with
   the date view fails the build, so the run fails and opens the issue. A new
   upstream view is ignored until a maintainer adds it to `tools/build.py`.
-- A year that disappears upstream stays published at its last version.
-- It does not re-render the thumbnails, which need chiitiler and a person to
-  look at them. Re-render them by hand when a year gains many collects.
-- If the commit job fails after a publish, the bucket is ahead of git. The
-  next prepare stops when it finds an archive it did not record. Commit the
-  `sync-state` artifact of the failed run, then rerun.
+- If a year that the state records disappears upstream, the build fails, and
+  so does every run, until a maintainer decides what it means. The published
+  year stays in the bucket.
+- It does not render thumbnails, which need chiitiler and a person to look
+  at them. A year the sync discovers is published without a thumbnail asset
+  until a maintainer renders one (`tools/thumbnails.sh`) and commits it.
+  Re-render a year's thumbnail by hand when it gains many collects.
+- A run that fails after it started uploading, or whose commit job fails,
+  can leave the bucket ahead of git. The run saved the state it published
+  from as the `sync-state` artifact before its first upload. Commit that file
+  as `sync/state.json`, then run the workflow with `force` and `republish`.
+  A partial upload converges, because `tools/publish.py` uploads only the
+  bytes that differ. Until then, the next prepare stops at the archive check,
+  so it cannot archive the wrong file.
 - GitHub disables a schedule after 60 days without repository activity. A
   sync commits only when the upstream listing moved, so a long upstream
   pause can lapse the schedule. Re-enable it from the Actions tab.

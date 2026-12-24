@@ -7,11 +7,12 @@
 
 **probe** lists the three upstream prefixes (stac/, data/ and
 capella-beta-imagery/, about 35,000 objects, so about 35 anonymous LIST
-requests) and hashes every key, ETag and size. It compares the hash with
+requests) and hashes every key, ETag, size and LastModified. It compares the hash with
 `upstream_digest` in sync/state.json. Equal means nothing upstream changed,
 and the run stops there. It downloads nothing.
 
-**prepare** runs tools/fetch_upstream.sh and tools/build.py. The build hashes
+**prepare** runs tools/fetch_upstream.sh, tools/checksums.py (which streams
+only new or replaced product files through sha256) and tools/build.py. The build hashes
 each collection's items and compares the hash with the state, so it knows
 which years changed (build/sync-collections.json). For each changed year that
 was published before, prepare archives the outgoing item index:
@@ -26,6 +27,9 @@ was published before, prepare archives the outgoing item index:
    overwritten.
 3. It stages the file under build/archive/ (data_dir), for
    tools/upload_data.py, and records the version in the state.
+
+A year whose items are the same but whose product files were replaced in
+place (capella:source_updated moved) is republished without a new version.
 
 Then it writes sync/state.json and builds again, so each changed collection
 gets its new `updated`, its archive assets and new indexes. Unchanged years
@@ -81,7 +85,7 @@ def output(**values) -> None:
 
 
 def upstream_digest() -> tuple[str, int]:
-    """sha256 over every key, ETag and size under PREFIXES, in key order."""
+    """sha256 over every key, ETag, size and LastModified under PREFIXES."""
     import boto3
     from botocore import UNSIGNED
     from botocore.config import Config
@@ -94,7 +98,9 @@ def upstream_digest() -> tuple[str, int]:
     for prefix in PREFIXES:
         for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix):
             for o in page.get("Contents", []):
-                rows.append(f"{o['Key']}\t{o['ETag']}\t{o['Size']}")
+                # LastModified too: a replacement can keep its ETag.
+                rows.append(f"{o['Key']}\t{o['ETag']}\t{o['Size']}\t"
+                            f"{o['LastModified'].isoformat()}")
     if not rows:
         sys.exit("the upstream listing is empty; refusing to treat that as a change")
     rows.sort()
@@ -168,50 +174,66 @@ def prepare(args) -> int:
     # change and rebuilds again. The other order could miss one.
     digest, _ = upstream_digest()
     run(["bash", "tools/fetch_upstream.sh"])
+    # Hash the new and replaced product files, so their items carry
+    # file:checksum. Unchanged objects reuse the published table.
+    run([py, "tools/checksums.py"])
     run([py, "tools/build.py"])
     changes = json.loads(CHANGES.read_text())
-    changed = sorted(c for c, v in changes.items() if v["changed"])
     state = load_state()
-    gone = sorted(set(state["collections"]) - set(changes))
-    report = {"changed": changed, "unchanged": sorted(set(changes) - set(changed)),
-              "removed_upstream": gone}
-    if gone:
-        # A year the source dropped stays published at its last version.
-        print(f"notice: no upstream items for {', '.join(gone)}; "
-              "the published version stays")
-    print(f"changed collections: {', '.join(changed) or 'none'}")
+    changed = sorted(c for c, v in changes.items() if v["changed"])
+    meta = sorted(c for c, v in changes.items() if v.get("meta_changed"))
+    report = {"changed": changed, "metadata_only": meta,
+              "unchanged": sorted(set(changes) - set(changed) - set(meta))}
+    print(f"changed collections: {', '.join(changed) or 'none'}; "
+          f"metadata only: {', '.join(meta) or 'none'}")
     if args.dry_run:
         REPORT.write_text(json.dumps(report, indent=2) + "\n")
         output(changed="false", state_changed="false")
         return 0
 
-    for cid in changed:
-        prev = state["collections"].get(cid)
-        versions = list(prev.get("versions", [])) if prev else []
-        if prev and prev.get("items_digest"):
-            versions.append(archive(cid, prev, changes[cid]["updated"]))
-            print(f"{cid}: archived the outgoing index as {versions[-1]['label']}")
-        state["collections"][cid] = {
-            "items_digest": changes[cid]["items_digest"],
-            "updated": changes[cid]["updated"],
-            "items": changes[cid]["items"],
-            "versions": versions,
-        }
-    state_changed = bool(changed) or state.get("upstream_digest") != digest
-    state["upstream_digest"] = digest
+    publish, state_changed = apply_changes(state, changes, digest)
     write_state(state)
 
     # Again, now with the new state: archive assets, and `updated` from it.
     run([py, "tools/build.py"])
-    if any(json.loads(CHANGES.read_text())[c]["changed"] for c in changes):
+    again = json.loads(CHANGES.read_text())
+    if any(v["changed"] or v.get("meta_changed") for v in again.values()):
         sys.exit("the rebuild still sees changes; the state was not applied")
     run([py, "tools/build_indexes.py"])
     REPORT.write_text(json.dumps(report, indent=2) + "\n")
     # changed: publish. state_changed: commit sync/state.json, also when
     # the listing moved but no published item did.
-    output(changed=str(bool(changed)).lower(),
-           state_changed=str(state_changed).lower())
+    output(changed=str(publish).lower(), state_changed=str(state_changed).lower())
     return 0
+
+
+def apply_changes(state: dict, changes: dict, digest: str) -> tuple[bool, bool]:
+    """Fold a build's per-collection changes into the state, in place.
+
+    A collection whose items changed gets a new version: its outgoing index
+    is archived (when one was published) and its digest, `updated` and item
+    count are replaced. A collection whose items are the same but whose
+    product files were replaced in place gets only its new source_updated.
+    Returns (publish, state_changed)."""
+    publish = False
+    for cid, ch in sorted(changes.items()):
+        prev = state["collections"].get(cid)
+        if ch["changed"]:
+            versions = list(prev.get("versions", [])) if prev else []
+            if prev and prev.get("items_digest"):
+                versions.append(archive(cid, prev, ch["updated"]))
+                print(f"{cid}: archived the outgoing index as {versions[-1]['label']}")
+            state["collections"][cid] = {
+                "items_digest": ch["items_digest"], "updated": ch["updated"],
+                "items": ch["items"], "source_updated": ch.get("source_updated"),
+                "versions": versions}
+            publish = True
+        elif ch.get("meta_changed"):
+            prev["source_updated"] = ch.get("source_updated")
+            publish = True
+    state_changed = publish or state.get("upstream_digest") != digest
+    state["upstream_digest"] = digest
+    return publish, state_changed
 
 
 def main() -> int:

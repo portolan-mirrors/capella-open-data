@@ -37,8 +37,8 @@ def item(iid: str, ptype: str, collect: str, x: float) -> dict:
                        "sar:instrument_mode": "spotlight", "sar:polarizations": ["HH"],
                        "platform": "capella-9", "datetime": "2024-01-01T00:00:00Z",
                        "capella:use_cases": ["Other"]},
-        "links": [{"rel": "root", "href": "../../catalog.json"},
-                  {"rel": "collection", "href": "../collection.json"},
+        "links": [{"rel": "root", "href": "../../../catalog.json"},
+                  {"rel": "collection", "href": "../../collection.json"},
                   {"rel": "derived_from", "href": "https://example.org/x.json"}],
     }
 
@@ -58,9 +58,9 @@ hrefs = {x["rel"]: x["href"] for x in row["links"]}
 check(hrefs["root"] == f"{cfg.PUBLIC_BASE}/catalog.json", f"root {hrefs['root']}")
 check(hrefs["collection"] == f"{cfg.PUBLIC_BASE}/capella-sar-2024/collection.json",
       f"collection {hrefs['collection']}")
-check(hrefs["self"] == f"{cfg.PUBLIC_BASE}/capella-sar-2024/a-slc/a-slc.json", "self link")
+check(hrefs["self"] == f"{cfg.PUBLIC_BASE}/capella-sar-2024/A/a-slc/a-slc.json", "self link")
 check(hrefs["derived_from"] == "https://example.org/x.json", "absolute link kept")
-check(items[0]["links"][0]["href"] == "../../catalog.json", "the item JSON is not modified")
+check(items[0]["links"][0]["href"] == "../../../catalog.json", "the item JSON is not modified")
 
 with tempfile.TemporaryDirectory() as tmp:
     cdir = Path(tmp)

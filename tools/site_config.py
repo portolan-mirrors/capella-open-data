@@ -138,10 +138,12 @@ def style_doc(cid: str, year: str, style_id: str) -> dict:
     else:
         color = _step("incidence_angle")
     src = f"pmtiles://{PUBLIC_BASE}/{cid}/footprints.pmtiles"
-    title = next(s["title"] for s in STYLES if s["id"] == style_id)
+    st = next(s for s in STYLES if s["id"] == style_id)
+    title = st["title"]
     return {
         "version": 8,
         "name": f"{title}, {year}",
+        "metadata": {"description": st["description"]},
         "sources": {"collects": {"type": "vector", "url": src,
                                  "attribution": "Capella Space, CC BY 4.0"}},
         "layers": [
@@ -168,3 +170,71 @@ def write_styles(directory: Path, cid: str, year: str) -> None:
         doc = style_doc(cid, year, st["id"])
         (directory / f"{st['id']}.json").write_text(
             json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+# The item index columns, for the column table in the root AGENTS.md
+# (tools/build.py fills its @COLUMNS@ placeholder). A field that upstream
+# adds later is listed as not yet described, not dropped.
+COLUMN_NOTES = {
+    "type": "Always `Feature`.",
+    "stac_version": "STAC version of the item.",
+    "stac_extensions": "Extension schema URIs the item declares.",
+    "id": "Capella product id: `CAPELLA_<sat>_<mode>_<product>_<pol>_<start>_<end>`.",
+    "geometry": "Footprint, WKB. Approximate for products in radar geometry.",
+    "bbox": "Bounding box of the footprint.",
+    "links": "Links, absolute in this index: self, root, collection, parent, upstream item (`derived_from`), license, TileDB (`alternate`).",
+    "assets": "Struct of assets: `HH` or `VV` (the product file), `metadata`, `preview`, `thumbnail`. Fields differ by year; read with `union_by_name = true`.",
+    "collection": "The collection id, `capella-sar-<year>`.",
+    "datetime": "Acquisition time, UTC.",
+    "start_datetime": "Start of the acquisition, UTC.",
+    "end_datetime": "End of the acquisition, UTC.",
+    "platform": "Satellite, such as `capella-14`.",
+    "constellation": "Always `capella`.",
+    "instruments": "Sensor list, as upstream writes it.",
+    "sar:frequency_band": "Radar band: `X`.",
+    "sar:center_frequency": "Centre frequency, GHz.",
+    "sar:instrument_mode": "Imaging mode: `spotlight`, `sliding_spotlight` or `stripmap`.",
+    "sar:polarizations": "Polarization list, `[HH]` or `[VV]`.",
+    "sar:product_type": "Product: SLC, GEO, GEC, SICD, SIDD, CPHD or CSI.",
+    "sar:pixel_spacing_range": "Pixel spacing in range, metres.",
+    "sar:pixel_spacing_azimuth": "Pixel spacing in azimuth, metres.",
+    "sar:looks_range": "Looks in range.",
+    "sar:looks_azimuth": "Looks in azimuth.",
+    "sar:looks_equivalent_number": "Equivalent number of looks.",
+    "sar:resolution_range": "Slant-range resolution, metres.",
+    "sar:resolution_azimuth": "Azimuth resolution, metres.",
+    "sar:observation_direction": "Look direction: `left` or `right`.",
+    "sat:orbit_state": "`ascending` or `descending`.",
+    "sat:relative_orbit": "Relative orbit number, where upstream gives it.",
+    "sat:absolute_orbit": "Absolute orbit number, where upstream gives it.",
+    "view:incidence_angle": "Incidence angle at scene centre, degrees.",
+    "view:azimuth": "Viewing azimuth, degrees.",
+    "proj:code": "CRS of map-projected products (`EPSG:<n>`). Null for radar-geometry products and for a few GEO items.",
+    "proj:centroid": "Scene centre, lon/lat.",
+    "proj:transform": "Affine transform of map-projected products.",
+    "proj:shape": "Raster rows and columns.",
+    "processing:software": "Processor name and version, as a struct.",
+    "locale:time": "Local time of the acquisition, upstream field.",
+    "locale:datetime": "Local date and time with offset, upstream field.",
+    "locale:timezone": "Time zone of the scene, upstream field.",
+    "capella:collect_id": "Acquisition id (UUID). Join key: every product of one collect shares it. Count collects with `count(DISTINCT ...)`.",
+    "capella:collection_type": "Tasking class, such as `spotlight_ultra` or `stripmap_20`.",
+    "capella:product_category": "Upstream product category.",
+    "capella:resolution_ground_range": "Ground-range resolution, metres.",
+    "capella:squint_angle": "Squint angle, degrees.",
+    "capella:look_angle": "Look angle, degrees.",
+    "capella:layover_angle": "Layover angle, degrees.",
+    "capella:orbital_plane": "Orbital plane, upstream field.",
+    "capella:image_length": "Scene length; upstream gives no unit (metres fits the stated stripmap lengths).",
+    "capella:image_width": "Scene width; upstream gives no unit.",
+    "capella:image_formation_algorithm": "Image formation algorithm, upstream field.",
+    "capella:rgt_id": "Upstream field, undocumented in the STAC.",
+    "capella:rgt_deviation": "Upstream field, undocumented in the STAC.",
+    "capella:cphd_shape": "Three-part shape of a CPHD product (moved here from `proj:shape`).",
+    "capella:use_cases": "This mirror: every upstream use-case view that lists the item.",
+    "capella:insar_stack": "This mirror: the upstream InSAR site that lists the item.",
+    "capella:capital": "This mirror: the upstream capital-view label that lists the item.",
+    "capella:ieee_data_contest_2026": "This mirror: true when the upstream IEEE GRSS 2026 contest collection lists the item.",
+}
+TOP_COLUMNS = ["type", "stac_version", "stac_extensions", "id", "geometry",
+               "bbox", "links", "assets", "collection"]

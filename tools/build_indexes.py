@@ -38,23 +38,32 @@ FOOTPRINT_PREFERENCE = ["GEO", "GEC", "SIDD", "SICD", "SLC", "CPHD", "CSI"]
 
 
 def load_items(cdir: Path) -> list[dict]:
+    """The collection's items: its item links, and those of its collect
+    subcatalogs (child links), in link order."""
     coll = json.loads((cdir / "collection.json").read_text())
     items = []
     for link in coll["links"]:
         if link["rel"] == "item":
             items.append(json.loads((cdir / link["href"]).read_text()))
+        elif link["rel"] == "child":
+            sub = cdir / link["href"]
+            for il in json.loads(sub.read_text())["links"]:
+                if il["rel"] == "item":
+                    items.append(json.loads((sub.parent / il["href"]).read_text()))
     return items
 
 
 def absolute_links(item: dict, cid: str) -> dict:
     """A copy of the item whose relative links resolve from anywhere.
 
-    The item JSON keeps relative links. A row of items.parquet sits one level
-    higher, so a relative link there would resolve to the wrong document.
+    The item JSON keeps relative links. A row of items.parquet sits two
+    levels higher, so a relative link there would resolve to the wrong
+    document.
     The row gets absolute links built from the item's published URL, plus a
     self link to that URL.
     """
-    base = f"{cfg.PUBLIC_BASE}/{cid}/{item['id']}/{item['id']}.json"
+    collect = item["properties"]["capella:collect_id"]
+    base = f"{cfg.PUBLIC_BASE}/{cid}/{collect}/{item['id']}/{item['id']}.json"
     out = dict(item)
     links = []
     for link in item["links"]:

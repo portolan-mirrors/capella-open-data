@@ -238,6 +238,9 @@ else:
         )
         os.environ["AWS_CONFIG_FILE"] = str(conf)
         os.environ.pop("AWS_PROFILE", None)
+        # Ambient keys would make aws_session drop the profile (below).
+        ambient = {k: os.environ.pop(k, None) for k in
+                   ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")}
 
         named = aws_session({"profile": "a-profile", "region": "us-west-2"})
         check(named.profile_name == "a-profile", "profile reaches the session")
@@ -254,6 +257,17 @@ else:
 
         empty = aws_session({"profile": "", "region": ""})
         check(empty.profile_name == "default", "an empty profile is no profile")
+
+        # Environment keys (CI's assumed role) win over a configured profile
+        # that does not exist on the runner.
+        os.environ["AWS_ACCESS_KEY_ID"] = "AKIAEXAMPLE"
+        os.environ["AWS_SECRET_ACCESS_KEY"] = "secret"
+        env_sess = aws_session({"profile": "no-such-profile", "region": "us-west-2"})
+        check(env_sess.profile_name == "default", "environment keys replace the profile")
+        for k, v in ambient.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
 
 # Reporting happens once, at the very end of the file, so every check below
 # is covered too.
@@ -419,6 +433,8 @@ with tempfile.TemporaryDirectory() as tmp:
     _publish.upload_all = fake_upload_all
     _publish.remote_index = lambda *a, **k: {}
     _publish.aws_session = lambda config: object()
+    real_pending = _publish.pending_sync_changes
+    _publish.pending_sync_changes = lambda *a: []
     argv = sys.argv
     try:
         for FAIL_DATA in (False, True):
@@ -442,6 +458,53 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.argv = argv
         _publish.collect_uploads, _publish.load_config = real_collect, real_load
         _publish.upload_all = real_upload_all
+        _publish.pending_sync_changes = real_pending
+
+# --- wrapped gateway errors (this repository) --------------------------------
+# upload_file raises S3UploadFailedError from the ClientError that carries
+# the status. The retry rule must see through the wrapper.
+class S3UploadFailedError(Exception):
+    pass
+
+
+def wrapped(code):
+    try:
+        try:
+            raise Boom(code)
+        except Boom as inner:
+            raise S3UploadFailedError("upload failed") from inner
+    except S3UploadFailedError as outer:
+        return outer
+
+
+check(is_transient(wrapped(524)), "a wrapped 524 is retried")
+check(not is_transient(wrapped(403)), "a wrapped 403 is not retried")
+
+# --- endpoint forwarding (this repository) -----------------------------------
+# The gateway endpoint must reach the clients that list and upload.
+class RecordingSession:
+    def __init__(self):
+        self.kwargs = []
+
+    def client(self, name, **kwargs):
+        self.kwargs.append(kwargs)
+        return object()
+
+
+rec = RecordingSession()
+_publish.s3_client(rec, {"endpoint_url": "https://data.source.coop"})
+_publish.s3_client(rec, {})
+check(rec.kwargs[0].get("endpoint_url") == "https://data.source.coop",
+      "the gateway endpoint reaches the client")
+check("endpoint_url" not in rec.kwargs[1], "no endpoint means the AWS default")
+
+# --- the sync guard (this repository) ----------------------------------------
+with tempfile.TemporaryDirectory() as tmp:
+    pth = Path(tmp) / "sync-collections.json"
+    check(_publish.pending_sync_changes(pth) == [], "no build report, no guard")
+    pth.write_text('{"a": {"changed": false}, "b": {"changed": true},'
+                   ' "c": {"changed": false, "meta_changed": true}}')
+    check(_publish.pending_sync_changes(pth) == ["b", "c"], "changed years block a publish")
 
 if errors:
     print("\n".join(f"error  {e}" for e in errors))

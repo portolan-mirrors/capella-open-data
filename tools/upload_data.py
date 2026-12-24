@@ -117,7 +117,11 @@ def upload_order(rel: Path) -> tuple[int, int, str]:
     Files with no year in their path sort first: they are the record-wide ones
     (alltime, latest) and they are small.
     """
-    years = [int(m.group(1) + m.group(2)) for m in _YEAR.finditer(rel.as_posix())]
+    # This repository: an archived index is <collection>/versions/<date>.parquet.
+    # The date says when it was replaced, not which year it covers, so
+    # date the file by the path before versions/.
+    path = rel.as_posix().split("/versions/", 1)[0]
+    years = [int(m.group(1) + m.group(2)) for m in _YEAR.finditer(path)]
     if not years:
         return (0, 0, rel.as_posix())
     return (1, -max(years), rel.as_posix())
