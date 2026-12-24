@@ -170,6 +170,8 @@ Things the sync does not do:
   the file, then run the workflow with `force` and `republish`, which
   uploads only the bytes that differ. If it reports an archive whose bytes
   differ, something else wrote to the bucket: find it before going on.
+  A `republish` run with an unchanged state saves no artifact, because the
+  committed state is still right: rerun it.
 - The first full hash of the archive is a bootstrap, done by hand on a
   machine in us-west-2 (`tools/checksums.py --workers 16`), and published
   with the catalog. The workflow passes `--max-tb 2`, so a runner that finds

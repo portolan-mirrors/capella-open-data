@@ -534,6 +534,17 @@ with tempfile.TemporaryDirectory() as tmp:
     check(_publish.missing_archives({}, "p", st) == [key], "a recorded archive missing blocks")
     check(_publish.missing_archives({key: (5, "e")}, "p", st) == [], "a published archive passes")
     check(_publish.missing_archives({key: (4, "e")}, "p", st) == [key], "a truncated archive blocks")
+    good = b"12345"
+    st.write_text(st.read_text().replace('"x"', '"1220' + _h.sha256(good).hexdigest() + '"'))
+    check(_publish.missing_archives({key: (5, "e")}, "p", st, fetch=lambda r: good) == [],
+          "matching bytes pass")
+    check(_publish.missing_archives({key: (5, "e")}, "p", st, fetch=lambda r: b"54321") != [],
+          "same size, other bytes block")
+
+    def boom(r):
+        raise OSError("down")
+    check(_publish.missing_archives({key: (5, "e")}, "p", st, fetch=boom) != [],
+          "an unreadable archive blocks")
 
 if errors:
     print("\n".join(f"error  {e}" for e in errors))

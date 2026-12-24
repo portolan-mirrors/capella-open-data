@@ -99,6 +99,8 @@ def claim_check(source: str, keys: dict[str, str], values: dict[str, str],
     sel = ", ".join(f"{e} AS {a}" for a, e in [*keys.items(), *values.items()])
 
     def lit(v):
+        if v is None:
+            return "NULL"
         if isinstance(v, int):
             return str(v)
         # Upstream text must not close the comment or start a new line.
@@ -663,15 +665,21 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         views,
         claim_check(
             "(SELECT view, CASE WHEN view LIKE '%capital%' THEN cap WHEN view LIKE "
-            "'%contest%' THEN con ELSE n END AS ids FROM (SELECT count(*) AS n, "
+            "'%contest%' THEN con WHEN view LIKE '%use-case%' THEN uc ELSE n END AS ids, "
+            "CASE WHEN view LIKE '%use-case%' THEN ucl WHEN view LIKE '%capital%' OR "
+            "view LIKE '%contest%' THEN NULL ELSE n END AS links FROM (SELECT "
+            "count(*) AS n, "
             "count(*) FILTER (WHERE \"capella:capital\" IS NOT NULL) AS cap, "
-            "count(*) FILTER (WHERE \"capella:ieee_data_contest_2026\") AS con "
+            "count(*) FILTER (WHERE \"capella:ieee_data_contest_2026\") AS con, "
+            "count(*) FILTER (WHERE len(\"capella:use_cases\") > 0) AS uc, "
+            "sum(len(\"capella:use_cases\")) AS ucl "
             "FROM read_parquet([" + ", ".join(f"'{items_url(cfg.collection_id(y))}'" for y in years)
             + "], union_by_name = true)) CROSS JOIN (VALUES "
             + ", ".join(f"('{k}')" for k, v in counts.items() if isinstance(v, dict))
             + ") AS v(view))",
-            {"view": "view"}, {"ids": "any_value(ids)::INT"},
-            [(k, v["unique ids"]) for k, v in counts.items() if isinstance(v, dict)]),
+            {"view": "view"}, {"ids": "any_value(ids)::INT", "links": "any_value(links)::INT"},
+            [(k, v["unique ids"], v.get("item links")) for k, v in counts.items()
+             if isinstance(v, dict)]),
         "",
         "The use-case view links more items than it holds, because "
         "an item can sit in more than one use case. The capital and contest "

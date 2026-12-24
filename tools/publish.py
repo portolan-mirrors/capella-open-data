@@ -448,7 +448,8 @@ def pending_sync_changes(path: Path | None = None,
     return out
 
 
-def missing_archives(index: dict, prefix: str, state_path: Path | None = None) -> list[str]:
+def missing_archives(index: dict, prefix: str, state_path: Path | None = None,
+                     fetch=None) -> list[str]:
     """Archives sync/state.json records that the bucket lacks or has at
     another size. The state is the record, so the check holds even when the
     local staging directory (build/archive/) was cleaned."""
@@ -463,6 +464,15 @@ def missing_archives(index: dict, prefix: str, state_path: Path | None = None) -
             got = index.get(key)  # (size, etag), from remote_index
             if got is None or got[0] != int(v["file:size"]):
                 missing.append(key)
+            elif fetch is not None:
+                # Same size is not the same bytes: check the digest too.
+                try:
+                    data = fetch(f"{cid}/versions/{v['label']}.parquet")
+                except Exception as exc:  # noqa: BLE001 - unreadable is not verified
+                    missing.append(f"{key} (unreadable: {exc})")
+                    continue
+                if "1220" + hashlib.sha256(data).hexdigest() != v["file:checksum"]:
+                    missing.append(f"{key} (bytes differ from the recorded checksum)")
     return missing
 
 
@@ -513,7 +523,12 @@ def main() -> int:
     if args.confirm:
         # This repository: never replace an index before its archive landed.
         idx = index if index else remote_index(bucket, prefix, config)
-        missing = missing_archives(idx, prefix)
+        def fetch(rel: str) -> bytes:
+            import urllib.request
+            with urllib.request.urlopen(f"{config['public_base'].rstrip('/')}/{rel}",
+                                        timeout=120) as resp:
+                return resp.read()
+        missing = missing_archives(idx, prefix, fetch=fetch)
         if missing:
             print("these archives that sync/state.json records are not in "
                   "the bucket:\n  " + "\n  ".join(missing) + "\nRun "

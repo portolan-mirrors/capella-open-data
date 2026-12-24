@@ -717,7 +717,9 @@ def main() -> int:
     if not SRC.is_dir():
         fail(f"{SRC} is missing; run tools/fetch_upstream.sh")
     fetched = FETCHED.read_text().strip() if FETCHED.exists() else None
-    state = load(STATE) if STATE.exists() else {"collections": {}}
+    # Read the state once: the build and its fingerprint use the same bytes.
+    state_bytes = STATE.read_bytes() if STATE.exists() else None
+    state = json.loads(state_bytes) if state_bytes else {"collections": {}}
     updated = fetched or datetime.now(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
 
@@ -865,8 +867,7 @@ def main() -> int:
     # refuses the build once sync/state.json moves on (a sync commit pulled
     # after the build, a newer version or checksum table).
     FINGERPRINT.write_text(
-        (hashlib.sha256(STATE.read_bytes()).hexdigest() if STATE.exists() else "none")
-        + "\n")
+        (hashlib.sha256(state_bytes).hexdigest() if state_bytes else "none") + "\n")
     print(json.dumps({"items": len(all_items), **report["items_per_year"],
                       "missing assets": len(missing),
                       "tiledb orphans": len(orphans)}))
