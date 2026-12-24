@@ -47,7 +47,9 @@ def choose(data: tuple[float, ...], framed: tuple[float, ...]) -> tuple[float, .
 def main() -> int:
     data = tuple(map(float, sys.argv[1].split(",")))
     framed = tuple(map(float, sys.argv[2].split(",")))
-    print(",".join(f"{v:g}" for v in choose(data, framed)))
+    out = choose(data, framed)
+    # A kept frame passes through as given: rounding could cut the data.
+    print(sys.argv[2] if out == framed else ",".join(f"{v:.3f}" for v in out))
     return 0
 
 

@@ -34,6 +34,13 @@ check(out[1] < data[1] and out[3] > data[3], f"the data is inside {out}")
 polar = (-176.6, -77.94, 179.2, 78.26)
 check(tf.choose(polar, (-180, -80, 180, 80)) == (-180, -80, 180, 80), "a polar extent keeps its frame")
 
+# The CLI passes a kept frame through byte for byte.
+import subprocess  # noqa: E402
+given = "-180.000000,-80.368132,180.000000,80.627300"
+got = subprocess.run([sys.executable, str(Path(tf.__file__)), "-176.6,-77.94012906,179.2,78.26",
+                      given], capture_output=True, text=True, check=True).stdout.strip()
+check(got == given, f"a kept frame passes through unrounded, got {got}")
+
 for e in errors:
     print(f"error  {e}")
 if errors:
