@@ -17,63 +17,131 @@ Run after tools/build.py and tools/build_indexes.py:
 """
 import json
 import sys
+from collections import Counter
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from docs import items_url  # noqa: E402
+import site_config as cfg  # noqa: E402
+
 CAT = ROOT / "build" / "catalog"
 REQUIRED = {"type", "stac_version", "id", "geometry", "bbox", "assets"}
 
 
-def item_ids(cdir: Path) -> set[str]:
-    ids = set()
+def item_ids(cdir: Path) -> Counter:
+    ids = Counter()
     for p in cdir.rglob("*.json"):
         if p.name in ("collection.json", "catalog.json"):
             continue
         d = json.loads(p.read_text())
         if d.get("type") == "Feature":
-            ids.add(d["id"])
+            ids[d["id"]] += 1
     return ids
 
 
-def check_collection(cpath: Path) -> list[str]:
+def check_collection(cpath: Path, exempt: list | None = None) -> list[str]:
     cdir = cpath.parent
     coll = json.loads(cpath.read_text())
     ids = item_ids(cdir)
     if not ids:
         print(f"exempt {cdir.name}: no items (a single-file collection)")
+        if exempt is not None:
+            exempt.append(cdir.name)
         return []
     errors = []
     index = cdir / "items.parquet"
     if not index.exists():
         return [f"{cdir.name}: has {len(ids)} items but no items.parquet"]
-    hrefs = {a.get("href") for a in coll.get("assets", {}).values()}
-    if not hrefs & {"./items.parquet", "items.parquet"} and not any(
-            str(h).endswith(f"/{cdir.name}/items.parquet") for h in hrefs):
-        errors.append(f"{cdir.name}: collection.json does not link items.parquet")
+    # Each href resolved against the collection's published URL must be the
+    # index this test reads, so a link to some other file cannot pass.
+    base = f"{cfg.PUBLIC_BASE}/{cdir.name}/collection.json"
+    want = items_url(cdir.name)
+    if not any(urljoin(base, str(a.get("href", ""))) == want
+               for a in coll.get("assets", {}).values()):
+        errors.append(f"{cdir.name}: collection.json has no asset resolving to {want}")
     schema = pq.read_schema(index)
     missing = REQUIRED - set(schema.names)
     if missing:
         errors.append(f"{cdir.name}: items.parquet lacks {sorted(missing)}")
-    got = set(pq.read_table(index, columns=["id"]).column("id").to_pylist())
-    if got != ids:
+    if "id" not in schema.names:
+        return errors
+    got = Counter(pq.read_table(index, columns=["id"]).column("id").to_pylist())
+    dupes = sorted(k for k, n in got.items() if n > 1)
+    if dupes:
+        errors.append(f"{cdir.name}: items.parquet repeats {len(dupes)} id(s), e.g. {dupes[0]}")
+    if set(got) != set(ids):
         errors.append(f"{cdir.name}: items.parquet ids differ from the item JSON "
-                      f"({len(got - ids)} extra, {len(ids - got)} missing)")
+                      f"({len(set(got) - set(ids))} extra, {len(set(ids) - set(got))} missing)")
+    twice = sorted(k for k, n in ids.items() if n > 1)
+    if twice:
+        errors.append(f"{cdir.name}: {len(twice)} item id(s) appear in more than one item file")
     return errors
 
 
+def self_test() -> list[str]:
+    """The checks catch what they claim to, on small fake trees."""
+    import tempfile
+    import pyarrow as pa
+
+    def tree(tmp: Path, name: str, rows: list[str], href: str, items=("A", "B")) -> Path:
+        cdir = tmp / name
+        (cdir / "x").mkdir(parents=True)
+        for i in items:
+            (cdir / "x" / f"{i}.json").write_text(json.dumps({"type": "Feature", "id": i}))
+        (cdir / "collection.json").write_text(json.dumps(
+            {"type": "Collection", "assets": {"items": {"href": href}}}))
+        cols = {c: [None] * len(rows) for c in REQUIRED - {"id"}}
+        pq.write_table(pa.table({"id": rows, **{c: pa.array(v, pa.string())
+                                              for c, v in cols.items()}}), cdir / "items.parquet")
+        return cdir / "collection.json"
+
+    bad = []
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        if check_collection(tree(tmp, "ok", ["A", "B"], "./items.parquet")):
+            bad.append("a good index failed")
+        if not check_collection(tree(tmp, "dup", ["A", "A", "B"], "./items.parquet")):
+            bad.append("a repeated row passed")
+        if not check_collection(tree(tmp, "far", ["A", "B"],
+                                     "https://example.org/far/items.parquet")):
+            bad.append("an asset pointing elsewhere passed")
+        if not check_collection(tree(tmp, "short", ["A"], "./items.parquet")):
+            bad.append("a missing row passed")
+        abs_ok = tree(tmp, "absok", ["A", "B"], items_url("absok"))
+        if check_collection(abs_ok):
+            bad.append("a canonical absolute link failed")
+        ex: list = []
+        empty = tmp / "single"
+        empty.mkdir()
+        (empty / "collection.json").write_text("{}")
+        if check_collection(empty / "collection.json", ex) or ex != ["single"]:
+            bad.append("a collection without items was not exempt")
+    return bad
+
+
 def main() -> int:
+    bad = self_test()
+    if bad:
+        for b in bad:
+            print(f"error  self-test: {b}")
+        return 1
     colls = sorted(CAT.glob("*/collection.json"))
     if not colls:
         print(f"error  no collections under {CAT}; run tools/build.py first")
         return 1
-    errors = [e for c in colls for e in check_collection(c)]
+    exempt: list[str] = []
+    errors = [e for c in colls for e in check_collection(c, exempt)]
     for e in errors:
         print(f"error  {e}")
     if errors:
         return 1
-    print(f"OK: {len(colls)} collections, each with a stac-geoparquet item index")
+    print(f"OK: {len(colls) - len(exempt)} collections with items, each with a "
+          f"stac-geoparquet item index; {len(exempt)} exempt (no items)")
     return 0
 
 
