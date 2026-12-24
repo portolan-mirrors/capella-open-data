@@ -172,6 +172,15 @@ Things the sync does not do:
   differ, something else wrote to the bucket: find it before going on.
   A `republish` run with an unchanged state saves no artifact, because the
   committed state is still right: rerun it.
+- A publish that failed part-way (some data uploaded, the metadata not)
+  leaves an index whose collection still names the old checksum. Finish
+  that publish before anything else, from the run's own build: download
+  the `sync-build` and `sync-state` artifacts into `build/` and
+  `sync/state.json`, run `tools/sync.py verify`, then `tools/publish.py
+  --confirm` with the gateway variables (above). The guard accepts that
+  build because it was made from that state. Commit the state after. A
+  fresh rebuild would not do: if the upstream changed meanwhile, the next
+  prepare stops at the archive check on the half-published year.
 - The first full hash of the archive is a bootstrap, done by hand on a
   machine in us-west-2 (`tools/checksums.py --workers 16`), and published
   with the catalog. The workflow passes `--max-tb 2`, so a runner that finds
