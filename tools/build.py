@@ -208,10 +208,9 @@ PRODUCT_DESCRIPTIONS = {
     "SLC": "Capella SLC, {pol}, {mode}, {when} UTC. Complex samples in "
            "slant-range geometry, no map projection.",
     "GEO": "Capella GEO, {pol}, {mode}, {when} UTC. Amplitude, "
-           "terrain-corrected and map-projected; proj:code gives the CRS.",
+           "terrain-corrected and map-projected. {crs}",
     "GEC": "Capella GEC, {pol}, {mode}, {when} UTC. Amplitude, map-projected "
-           "on the ellipsoid without terrain correction; proj:code gives the "
-           "CRS.",
+           "on the ellipsoid without terrain correction. {crs}",
     "SICD": "Capella SICD, {pol}, {mode}, {when} UTC. Complex image in the "
             "NGA SICD format, an NITF container.",
     "SIDD": "Capella SIDD, {pol}, {mode}, {when} UTC. Detected image in the "
@@ -219,7 +218,7 @@ PRODUCT_DESCRIPTIONS = {
     "CPHD": "Capella CPHD, {pol}, {mode}, {when} UTC. Phase history before "
             "image formation (NGA CPHD format). No IANA media type exists.",
     "CSI": "Capella colorized subaperture image, {pol}, {mode}, {when} UTC. "
-           "Map-projected GeoTIFF; proj:code gives the CRS.",
+           "Map-projected GeoTIFF. {crs}",
 }
 
 ASSET_TITLES = {
@@ -248,6 +247,9 @@ def check_id(item: dict) -> None:
         fail(f"{item['id']!r} is not a plain Capella product id")
     parts = item["id"].split("_")
     p = item["properties"]
+    if not re.fullmatch(r"[0-9a-f-]+", str(p.get("capella:collect_id"))):
+        fail(f"{item['id']}: capella:collect_id {p.get('capella:collect_id')!r}"
+             " is not a plain UUID")
     if len(parts) != 7 or parts[0] != "CAPELLA":
         fail(f"{item['id']}: id is not CAPELLA_<sat>_<mode>_<product>_<pol>_<start>_<end>")
     if parts[3] != p["sar:product_type"]:
@@ -281,7 +283,11 @@ def transform_item(item: dict, coll_id: str, note: dict,
     # 30 CPHD items give a third dimension, kept as capella:cphd_shape.
     if "proj:epsg" in p:
         epsg = p.pop("proj:epsg")
+        if epsg is not None and not isinstance(epsg, int):
+            fail(f"{item['id']}: proj:epsg {epsg!r} is not an integer")
         p["proj:code"] = f"EPSG:{epsg}" if epsg is not None else None
+    if p.get("proj:code") is not None and not re.fullmatch(r"EPSG:\d+", p["proj:code"]):
+        fail(f"{item['id']}: proj:code {p['proj:code']!r} is not EPSG:<integer>")
     shape = p.get("proj:shape")
     if isinstance(shape, list) and len(shape) != 2:
         p["capella:cphd_shape"] = p.pop("proj:shape")
@@ -311,8 +317,11 @@ def transform_item(item: dict, coll_id: str, note: dict,
             # requirement (PORTO-FMT-045); the GeoTIFFs are tiled with
             # internal overviews but fail a strict COG check.
             a["roles"] = ["data", "source"]
+            crs = (f"Its CRS is {p['proj:code']} (proj:code)."
+                   if p.get("proj:code") else
+                   "The item has no proj:code; read the CRS from the file.")
             a["description"] = PRODUCT_DESCRIPTIONS[ptype].format(
-                pol=key, mode=mode, when=when)
+                pol=key, mode=mode, when=when, crs=crs).strip()
             if ptype == "CPHD":
                 a["type"] = "application/octet-stream"
         elif key == "metadata":
@@ -590,6 +599,13 @@ def main() -> int:
     if year_mismatch:
         fail(f"{year_mismatch} items sit in a year folder that differs"
              " from their datetime")
+    # The docs say a collect never spans two years. Keep that true.
+    seen: dict[str, str] = {}
+    for year, items in by_year.items():
+        for it in items:
+            c = it["properties"]["capella:collect_id"]
+            if seen.setdefault(c, year) != year:
+                fail(f"collect {c} has items in {seen[c]} and {year}")
     total = sum(len(v) for v in by_year.values())
     if total != len(raw):
         fail(f"wrote {total} items from {len(raw)} upstream items")
@@ -617,7 +633,7 @@ def main() -> int:
         (cdir / "README.md").write_text(
             docs.collection_readme(year, coll, items), encoding="utf-8")
         (cdir / "AGENTS.md").write_text(
-            docs.collection_agents(year, coll, items), encoding="utf-8")
+            docs.collection_agents(year, coll, items, years), encoding="utf-8")
         cfg.write_styles(cdir / "styles", cid, year)
 
     root = load(TRACKED / "catalog.json")

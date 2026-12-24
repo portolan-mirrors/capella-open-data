@@ -118,12 +118,10 @@ def main() -> None:
         files = sum(1 for _, errs in results if err in errs)
         print(f"| {err} | {files} |")
     shapes = collections.Counter(re.sub(r"\d+ overviews", "", x) for x in layouts)
+    with_ovr = sum(1 for x in layouts if not x.endswith(" 0 overviews"))
     print("\nBlock size and compression, from `gdalinfo`: "
           + "; ".join(f"{k.strip(', ')} in {v} files" for k, v in shapes.items())
-          + f". Files with internal overviews: "
-          f"{sum(1 for x in layouts if not x.endswith(' 0 overviews'))}"
-          f" of {len(rows)}.\n")
-    with_ovr = sum(1 for x in layouts if not x.endswith(" 0 overviews"))
+          + f". Files with internal overviews: {with_ovr} of {len(rows)}.\n")
     if kinds and set(kinds) <= set(ORDER_ERRORS) and with_ovr == len(rows):
         print("Every error is about the order of the data blocks: the "
               "validator wants the smallest overview stored first. No file "

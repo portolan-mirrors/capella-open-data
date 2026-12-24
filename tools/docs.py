@@ -121,16 +121,65 @@ def collection_description(year: str, items: list[dict], meta: dict) -> str:
     return text
 
 
+def per_collect(items: list[dict]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = collections.defaultdict(list)
+    for i in items:
+        out[i["properties"]["capella:collect_id"]].append(i)
+    return out
+
+
+def month_table(items: list[dict]) -> str:
+    by = collections.defaultdict(lambda: [set(), 0])
+    for i in items:
+        m = i["properties"]["datetime"][:7]
+        by[m][0].add(i["properties"]["capella:collect_id"])
+        by[m][1] += 1
+    return table(["Month", "Collects", "Items"],
+                 [[m, len(c), n] for m, (c, n) in sorted(by.items())])
+
+
+def platform_table(items: list[dict]) -> str:
+    by = collections.defaultdict(set)
+    for i in items:
+        by[i["properties"]["platform"]].add(i["properties"]["capella:collect_id"])
+    rows = sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    return table(["Satellite", "Collects"], [[md(p), len(c)] for p, c in rows])
+
+
+def named_places(items: list[dict], key: str) -> list[tuple[str, int]]:
+    by = collections.defaultdict(set)
+    for i in items:
+        v = i["properties"].get(key)
+        if v:
+            by[v].add(i["properties"]["capella:collect_id"])
+    return sorted(((k, len(v)) for k, v in by.items()), key=lambda kv: (-kv[1], kv[0]))
+
+
+def largest_scenes(items: list[dict], n: int = 5) -> str:
+    geo = [i for i in items if i["properties"]["sar:product_type"] == "GEO"
+           and i["properties"].get("capella:image_length")
+           and i["properties"].get("capella:image_width")]
+    geo.sort(key=lambda i: -(i["properties"]["capella:image_length"]
+                             * i["properties"]["capella:image_width"]))
+    rows = []
+    for i in geo[:n]:
+        p = i["properties"]
+        rows.append([f"`{i['id']}`", md(p.get("capella:collection_type") or ""),
+                     f"{p['capella:image_length'] / 1000:.1f} km",
+                     f"{p['capella:image_width'] / 1000:.1f} km",
+                     p["datetime"][:10]])
+    return table(["Item", "Collection type", "Length", "Width", "Date"], rows)
+
+
 def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
+    """The year's README: what this year holds. Shared text lives in the
+    catalog README, so the six collection READMEs differ in substance."""
     cid = coll["id"]
     s = coll["extent"]["temporal"]["interval"][0]
-    contest = [i for i in items if i["properties"]["capella:ieee_data_contest_2026"]]
-    stacks = sorted({i["properties"]["capella:insar_stack"] for i in items
-                     if "capella:insar_stack" in i["properties"]})
-    capitals = sorted({i["properties"]["capella:capital"] for i in items
-                       if "capella:capital" in i["properties"]})
-    tiledb = sum(1 for i in items if "tiledb" in i["assets"])
-    platforms = sorted({i["properties"]["platform"] for i in items})
+    contest = per_collect([i for i in items
+                           if i["properties"]["capella:ieee_data_contest_2026"]])
+    stacks = named_places(items, "capella:insar_stack")
+    capitals = named_places(items, "capella:capital")
     lines = [
         f"# {coll['title']}",
         "",
@@ -138,214 +187,153 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
         "",
         coll["description"],
         "",
-        "## What the data shows",
+        f"The producer is [Capella Space](https://www.capellaspace.com/). The "
+        f"data is licensed [CC BY 4.0]({cfg.LICENSE_URL}). The "
+        "[catalog README](../README.md) explains the products, the asset "
+        "layout, the license and the known limitations that apply to every "
+        "year. The [agent guide](AGENTS.md) lists this year's quirks.",
         "",
-        "Capella's satellites carry an X-band synthetic aperture radar. Radar "
-        "sees through cloud and at night, so each collect images its target "
-        "whatever the weather. The archive targets cities, ports, mines, "
-        "volcanoes and disaster sites rather than wall-to-wall coverage, so "
-        "the footprints are small and scattered.",
+        f"## {year} at a glance",
         "",
-        f"The first collect of {year} starts at {s[0]} and the last ends at "
-        f"{s[1]}. {len(platforms)} satellites contributed: "
-        f"{', '.join(md(p) for p in platforms)}.",
-        "",
-        "Products per imaging mode. One collect yields several products, so "
-        "the item count is larger than the collect count.",
+        f"The first collect starts at {s[0]} and the last ends at {s[1]}.",
         "",
         product_mode_table(items),
         "",
-        "The [SAR Imagery Products Guide](" + CAPELLA_PRODUCTS_DOC + ") "
-        "defines each product type. Capella's [collect modes page]("
-        + CAPELLA_MODES_DOC + ") explains the modes: in spotlight the beam "
-        "\"is focused on a point on the Earth for an extended period\", "
-        "sliding spotlight \"increases the image length of high-resolution "
-        "spotlight acquisitions\", and stripmap gives \"a SAR image longer "
-        "than both spotlight and sliding spotlight\". The finer tasking "
-        "class, such as `spotlight_ultra` or `stripmap_20`, is in "
-        "`capella:collection_type`. The [collection types page]("
-        + CAPELLA_TYPES_DOC + ") describes them.",
+        "Collects per month:",
         "",
-        "Upstream sorts each item into one or more use cases. This mirror "
-        "keeps them in the `capella:use_cases` property:",
+        month_table(items),
+        "",
+        "Collects per satellite:",
+        "",
+        platform_table(items),
+        "",
+        f"The five largest GEO scenes of {year} by ground area, from "
+        "`capella:image_length` and `capella:image_width`. Upstream gives no "
+        "unit. Metres fit the 20, 50 and 100 km stripmap lengths on the "
+        "[collection types page](" + CAPELLA_TYPES_DOC + ").",
+        "",
+        largest_scenes(items),
+        "",
+        "Items per upstream use case (`capella:use_cases`; an item can have "
+        "two):",
         "",
         use_case_table(items),
         "",
     ]
     if stacks:
-        lines += [f"InSAR stacks with items in {year}, from the upstream "
-                  "InSAR use case (`capella:insar_stack`): "
-                  + ", ".join(md(x) for x in stacks) + ".", ""]
+        lines += [f"## InSAR stacks in {year}", "",
+                  "Repeat collects over one site, from the upstream InSAR use "
+                  "case (`capella:insar_stack`):", "",
+                  table(["Stack", "Collects"], [[md(k), n] for k, n in stacks]), ""]
     if contest:
-        lines += [f"{len(contest):,} items belong to the IEEE GRSS 2026 Data "
-                  "Analysis Contest stacks (`capella:ieee_data_contest_2026`). "
-                  "The [upstream contest collection](" + CONTEST_PAGE + ") "
-                  "describes the contest, which the IEEE GRSS Image Analysis "
-                  "and Data Fusion technical committee organizes with "
-                  "Capella Space.", ""]
+        lines += ["## IEEE GRSS 2026 data contest", "",
+                  f"{len(contest):,} collects of {year} are in the "
+                  "[upstream contest collection](" + CONTEST_PAGE + ") "
+                  "(`capella:ieee_data_contest_2026`). The IEEE GRSS Image "
+                  "Analysis and Data Fusion technical committee organizes "
+                  "the contest with Capella Space.", ""]
     if capitals:
-        lines += [f"{len(capitals)} national capitals have items in {year} "
-                  "(`capella:capital`).", ""]
+        lines += [f"## National capitals in {year}", "",
+                  "From the upstream capital view (`capella:capital`), with "
+                  "collects per city: "
+                  + ", ".join(f"{md(k)} ({n})" for k, n in capitals) + ".", ""]
     lines += [
-        "## Files",
-        "",
-        table(["Asset", "Where", "What"], [
-            ["`HH` or `VV`", "Capella bucket", "The product file. Type and "
-             "format depend on `sar:product_type`."],
-            ["`metadata`", "Capella bucket", "Capella's extended metadata JSON "
-             "(not for SICD, SIDD and CPHD, which carry it in the file)."],
-            ["`preview`", "Capella bucket", "A reduced-resolution amplitude "
-             "COG. The products of one collect usually link the same file; "
-             "the asset description says how many."],
-            ["`thumbnail`", "Capella bucket", "A PNG quicklook."],
-            ["`tiledb`", "Capella bucket", f"A TileDB array of the product. "
-             f"{tiledb:,} items in {year} have one."],
-            ["`items.parquet`", "this mirror", "stac-geoparquet index, one row "
-             "per item."],
-            ["`footprints.pmtiles`", "this mirror", "One footprint polygon and "
-             "one centre point per collect, for the map styles."],
-        ]),
-        "",
         "## Quickstart",
         "",
-        "Count collects per imaging mode with DuckDB:",
+        f"Collects per month of {year}, from the item index:",
         "",
         "```sql",
-        "SELECT \"sar:instrument_mode\" AS mode,",
-        "       count(DISTINCT \"capella:collect_id\") AS collects,",
-        "       count(*) AS items",
+        "SELECT strftime(datetime AT TIME ZONE 'UTC', '%Y-%m') AS month,",
+        "       count(DISTINCT \"capella:collect_id\") AS collects",
         f"FROM read_parquet('{items_url(cid)}')",
-        "GROUP BY mode ORDER BY collects DESC;",
+        "GROUP BY month ORDER BY month;",
         "```",
-        "",
-        "The [agent guide](AGENTS.md) has more recipes, the join keys, and "
-        "the quirks.",
-        "",
-        "## License",
-        "",
-        "[CC BY 4.0](" + cfg.LICENSE_URL + "), as the [AWS registry entry]("
-        + cfg.AWS_REGISTRY_PAGE + ") states. Credit Capella Space. The "
-        "upstream STAC says `proprietary` in its `license` field and links "
-        "CC BY 4.0. This mirror sets `CC-BY-4.0`.",
         "",
         "## Provenance",
         "",
         f"Built from the [upstream static STAC]({cfg.UPSTREAM_STAC_ROOT}) at "
-        f"{coll['updated']}. The build keeps the date view, the only view "
-        "that holds item files, and checks its ids against the other five "
-        "views. It adds the SAR and file extensions, `file:size` from the "
-        "bucket listing, the TileDB assets, and the view memberships. Asset "
-        "hrefs point at the Capella bucket. See the [source repository]("
-        + cfg.REPO_URL + ") for the build.",
-        "",
-        "## Known limitations",
-        "",
-        "- The GeoTIFFs are tiled, compressed, and have internal overviews, "
-        "with all image headers at the start of the file. `rio cogeo "
-        "validate` still rejects them, because the overview blocks are not "
-        "stored smallest first. Range reads work. A strict COG reader can "
-        "refuse them.",
-        "- The SLC, SICD, SIDD and CPHD items have no `proj:code`. Their "
-        "item geometry is an approximate ground footprint. Read the "
-        "product's own metadata for its geometry.",
-        "- The bucket serves CORS to any origin, but it does not expose "
-        "`Content-Range` or `Content-Length` to browser scripts.",
+        f"{coll['updated']} by the scripts in the [source repository]("
+        + cfg.REPO_URL + ").",
         "",
     ]
     return "\n".join(lines)
 
 
-def collection_agents(year: str, coll: dict, items: list[dict]) -> str:
+def collection_agents(year: str, coll: dict, items: list[dict],
+                      siblings: list[str]) -> str:
+    """The year's agent guide: only what differs in this year. The shared
+    rules and recipes are in the catalog agent guide."""
     cid = coll["id"]
     url = items_url(cid)
     geo = [i for i in items if i["properties"]["sar:product_type"] in ("GEO", "GEC")]
     codes = collections.Counter(i["properties"].get("proj:code") for i in geo)
-    no_code = codes.pop(None, 0)
-    utm = sum(n for c, n in codes.items()
-              if c.startswith(("EPSG:326", "EPSG:327")) and c not in ("EPSG:32661", "EPSG:32761"))
-    other = {c: n for c, n in codes.items()
-             if not (c.startswith(("EPSG:326", "EPSG:327"))
-                     and c not in ("EPSG:32661", "EPSG:32761"))}
-    top = ", ".join(f"`{c}` ({n})" for c, n in codes.most_common(3))
-    crs_note = (f"- {len(geo):,} GEO and GEC items in {year}. {utm:,} are in a "
-                f"WGS 84 UTM zone (`EPSG:326xx` or `EPSG:327xx`). The most "
-                f"common codes are {top}.")
-    if other:
-        crs_note += " Other codes: " + ", ".join(
-            f"`{c}` ({n})" for c, n in sorted(other.items())) + "."
-    if no_code:
-        crs_note += (f" {no_code} have no `proj:code`; read the CRS from the "
-                     "GeoTIFF itself.")
-    crs_note += " A query across scenes must not assume one CRS."
-    has_vv = any("VV" in i["assets"] for i in items)
-    if has_vv:
-        href = 'coalesce(assets."HH".href, assets."VV".href)'
-        size = 'coalesce(assets."HH"."file:size", assets."VV"."file:size")'
-    else:
-        href = 'assets."HH".href'
-        size = 'assets."HH"."file:size"'
-    sample = next(i for i in items if i["properties"]["sar:product_type"] == "GEO")
+    no_code = sorted(i["id"] for i in geo if not i["properties"].get("proj:code"))
+    codes.pop(None, None)
+
+    def is_utm(c: str) -> bool:
+        return c.startswith(("EPSG:326", "EPSG:327")) and c not in ("EPSG:32661", "EPSG:32761")
+    utm = sum(n for c, n in codes.items() if is_utm(c))
+    odd = sorted(i["id"] for i in geo
+                 if i["properties"].get("proj:code") and not is_utm(i["properties"]["proj:code"]))
+    vv = sum(1 for i in items if "VV" in i["assets"])
+    tiledb = sum(1 for i in items if "tiledb" in i["assets"])
+    cphd3 = sorted(i["id"] for i in items if "capella:cphd_shape" in i["properties"])
+    csi = sorted(i["id"] for i in items if i["properties"]["sar:product_type"] == "CSI")
+    biggest = max(per_collect(items).items(), key=lambda kv: (len(kv[1]), kv[0]))
     lines = [
         f"# AGENTS.md: {coll['title']}",
         "",
-        f"The item index is `{url}`. It has one row per item, in "
-        "stac-geoparquet layout. Item properties are top-level columns with "
-        "their STAC names, so quote them: `\"sar:instrument_mode\"`. Assets are "
-        "a struct column: `assets.\"HH\".href`. The shared rules for all years "
-        "are in the [catalog agent guide](../AGENTS.md).",
+        f"Index: `{url}`. Read the [catalog agent guide](../AGENTS.md) "
+        "first: it has the column names, the join keys and the recipes. This "
+        f"file lists what is particular to {year}.",
         "",
-        "## Recipes for this year",
+        "Related collections: the other years, "
+        + ", ".join(f"[{y}](../{cfg.collection_id(y)}/AGENTS.md)"
+                    for y in siblings if y != year)
+        + ". They share the schema, and `capella:collect_id` never spans two "
+        "years. Each item links its upstream copy with `rel: derived_from`.",
         "",
-        "Collects per imaging mode (the issue's done-when query, for one "
-        "year):",
+        f"## Coordinate systems in {year}",
         "",
-        "```sql",
-        "SELECT \"sar:instrument_mode\" AS mode,",
-        "       count(DISTINCT \"capella:collect_id\") AS collects",
-        f"FROM read_parquet('{url}')",
-        "GROUP BY mode ORDER BY mode;",
-        "```",
+        f"- {len(geo):,} GEO and GEC items. {utm:,} use a WGS 84 UTM zone. "
+        "By code: " + ", ".join(f"`{c}` ({n})" for c, n in codes.most_common()) + ".",
+    ]
+    if odd:
+        lines.append("- Not UTM: " + ", ".join(f"`{x}`" for x in odd) + ".")
+    if no_code:
+        lines.append("- No `proj:code`; read the CRS from the GeoTIFF: "
+                     + ", ".join(f"`{x}`" for x in no_code) + ".")
+    lines += ["", f"## Assets in {year}", ""]
+    if vv:
+        lines.append(f"- {vv:,} items are VV, so their data asset is `VV`. Use "
+                     "`coalesce(assets.\"HH\".href, assets.\"VV\".href)`.")
+    else:
+        lines.append("- Every item is HH. This index has no `assets.\"VV\"` "
+                     "field, so a query that names it fails here. Use "
+                     "`union_by_name = true` when you read it with other years.")
+    if tiledb:
+        lines.append(f"- {tiledb:,} items have a `tiledb` asset.")
+    else:
+        lines.append("- No item has a `tiledb` asset.")
+    if cphd3:
+        lines.append("- These CPHD items give a three-part shape, kept as "
+                     "`capella:cphd_shape` instead of `proj:shape`: "
+                     + ", ".join(f"`{x}`" for x in cphd3) + ".")
+    if csi:
+        lines.append("- Colorized subaperture (CSI) items: "
+                     + ", ".join(f"`{x}`" for x in csi) + ".")
+    lines += [
         "",
-        "All products of one collect. A collect id joins the items made from "
-        "one acquisition:",
+        "## Recipe",
+        "",
+        f"The collect with the most products in {year}, product by product:",
         "",
         "```sql",
         "SELECT id, \"sar:product_type\", \"sar:polarizations\"",
         f"FROM read_parquet('{url}')",
-        "WHERE \"capella:collect_id\" = (",
-        f"  SELECT \"capella:collect_id\" FROM read_parquet('{url}')",
-        f"  WHERE id = '{sample['id']}')",
+        f"WHERE \"capella:collect_id\" = '{biggest[0]}'",
         "ORDER BY \"sar:product_type\";",
         "```",
-        "",
-        "The five largest GEO GeoTIFFs, with their CRS:",
-        "",
-        "```sql",
-        f"SELECT id, \"proj:code\", {href} AS href,",
-        f"       {size} AS bytes",
-        f"FROM read_parquet('{url}')",
-        "WHERE \"sar:product_type\" = 'GEO'",
-        "ORDER BY bytes DESC LIMIT 5;",
-        "```",
-        "",
-        "## This year's data",
-        "",
-        crs_note,
-    ]
-    n_vv = sum(1 for i in items if "VV" in i["assets"])
-    if n_vv:
-        lines.append(f"- {n_vv:,} items of {year} are VV. They have a `VV` "
-                     "asset and no `HH` asset. Select "
-                     "`coalesce(assets.\"HH\".href, assets.\"VV\".href)` "
-                     "for both.")
-    else:
-        lines.append(f"- Every item of {year} is HH, so the index has no "
-                     "`assets.\"VV\"` field. A query that names it fails here.")
-    if any("tiledb" in i["assets"] for i in items):
-        lines.append("- The `tiledb` asset href is a directory prefix, not a "
-                     "file. Open it with TileDB through its `s3://` URI, "
-                     "which the asset description gives.")
-    lines += [
         "",
     ]
     return "\n".join(lines)
@@ -412,6 +400,65 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "",
         "Read the [catalog agent guide](AGENTS.md) before you write your own "
         "queries.",
+        "",
+        "## What the data shows",
+        "",
+        "Capella's satellites carry an X-band synthetic aperture radar. Radar "
+        "sees through cloud and at night. The archive targets cities, ports, "
+        "mines, volcanoes and disaster sites, not wall-to-wall coverage, so "
+        "the footprints are small and scattered. One collect yields several "
+        "products:",
+        "",
+        table(["Product", "What it is", "Map-projected"], [
+            [f"`{p}`", PRODUCT_LABEL[p], "yes, see `proj:code`"
+             if p in ("GEO", "GEC", "CSI") else "no"] for p in PRODUCT_ORDER]),
+        "",
+        "The [SAR Imagery Products Guide](" + CAPELLA_PRODUCTS_DOC + ") "
+        "defines each product type. Capella's [collect modes page]("
+        + CAPELLA_MODES_DOC + ") explains the modes: in spotlight the beam "
+        "\"is focused on a point on the Earth for an extended period\", "
+        "sliding spotlight \"increases the image length of high-resolution "
+        "spotlight acquisitions\", and stripmap gives \"a SAR image longer "
+        "than both spotlight and sliding spotlight\". The finer tasking "
+        "class, such as `spotlight_ultra` or `stripmap_20`, is in "
+        "`capella:collection_type`. The [collection types page]("
+        + CAPELLA_TYPES_DOC + ") describes them.",
+        "",
+        "## Assets",
+        "",
+        table(["Asset", "Where", "What"], [
+            ["`HH` or `VV`", "Capella bucket", "The product file, keyed by "
+             "polarization. Roles `data` and `source`."],
+            ["`metadata`", "Capella bucket", "Capella's extended metadata JSON "
+             "(SLC, GEO, GEC and CSI items)."],
+            ["`preview`", "Capella bucket", "A reduced-resolution amplitude "
+             "COG. The products of one collect usually link the same file."],
+            ["`thumbnail`", "Capella bucket", "A PNG quicklook."],
+            ["`tiledb`", "Capella bucket", "A TileDB array of the product, on "
+             "some SLC, GEO and GEC items."],
+            ["`items.parquet`", "this mirror", "Per collection: stac-geoparquet "
+             "index, one row per item."],
+            ["`footprints.pmtiles`", "this mirror", "Per collection: one "
+             "footprint polygon and one centre point per collect, for the "
+             "three map styles (imaging mode, orbit direction, incidence "
+             "angle)."],
+        ]),
+        "",
+        "## Known limitations",
+        "",
+        "- The GEO and GEC GeoTIFFs are tiled, compressed, and have internal "
+        "overviews. `rio cogeo validate` still rejects them, because the "
+        "overview blocks are not stored smallest first ([sample check]("
+        + cfg.REPO_URL + "/blob/main/docs/cog-sample.md)). A strict COG "
+        "reader can refuse them. They are linked as upstream source files.",
+        "- SLC, SICD, SIDD and CPHD items have no `proj:code`. Their item "
+        "geometry is an approximate ground footprint.",
+        "- The bucket serves CORS to any origin, but it does not expose "
+        "`Content-Range` or `Content-Length` to browser scripts.",
+        "- Product files carry `file:size` from the bucket listing and no "
+        "checksum: the mirror does not download them.",
+        "- The archive is not a time series of fixed sites. Repeat coverage "
+        "exists only for the InSAR stacks and the contest stacks.",
         "",
         "## How the upstream views were merged",
         "",

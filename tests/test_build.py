@@ -71,9 +71,9 @@ IDS = [A_GEO, A_SLC, B_SICD]
 
 def fixture(src: Path, product_view_ids=IDS) -> None:
     day = src / build.DATE_VIEW / "capella-open-data-2024" / "m" / "d"
-    write(day / A_GEO / f"{A_GEO}.json", item(A_GEO, "A", epsg=32633))
-    write(day / A_SLC / f"{A_SLC}.json", item(A_SLC, "A"))
-    write(day / B_SICD / f"{B_SICD}.json", item(B_SICD, "B"))
+    write(day / A_GEO / f"{A_GEO}.json", item(A_GEO, "aaaa-0001", epsg=32633))
+    write(day / A_SLC / f"{A_SLC}.json", item(A_SLC, "aaaa-0001"))
+    write(day / B_SICD / f"{B_SICD}.json", item(B_SICD, "bbbb-0002"))
 
     def href(i):
         return f"../../{build.DATE_VIEW}/x/{i}/{i}.json"

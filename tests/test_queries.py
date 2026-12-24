@@ -23,15 +23,36 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from publish import load_config  # noqa: E402
 
-try:
-    import duckdb
-except ImportError:
-    raise SystemExit("duckdb is not installed; run: python -m pip install duckdb")
+# CommonMark fences: up to three spaces of indent, then three or more
+# backticks or tildes. The info string's first word names the language. The
+# fence closes on a line of the same character, at least as long, with
+# nothing after it. Text inside a sentence or a table cell cannot open one.
+OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$")
 
-# A fence opens on its own line with ``` and an sql info string in any case,
-# and closes on a line of ``` alone. Text inside a table cell or a sentence
-# cannot open one.
-FENCE = re.compile(r"^```[ \t]*sql[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M | re.I)
+
+def extract_sql(text: str) -> list[str]:
+    """The bodies of the SQL fences in a Markdown document, in order."""
+    out: list[str] = []
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    i = 0
+    while i < len(lines):
+        m = OPEN.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        fence, lang = m.group(1), m.group(2).lower()
+        indent = len(lines[i]) - len(lines[i].lstrip(" "))
+        close = re.compile(r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
+        body = []
+        i += 1
+        while i < len(lines) and not close.match(lines[i]):
+            line = lines[i]
+            body.append(line[min(indent, len(line) - len(line.lstrip(" "))):])
+            i += 1
+        i += 1  # the closing fence, or the end of the document
+        if lang == "sql":
+            out.append("\n".join(body) + "\n")
+    return out
 
 
 def fetch(url: str) -> str:
@@ -76,11 +97,15 @@ def main() -> int:
     if not docs:
         raise SystemExit("no README.md or AGENTS.md found")
 
+    try:
+        import duckdb
+    except ImportError:
+        raise SystemExit("duckdb is not installed; run: python -m pip install duckdb")
     con = duckdb.connect()
     con.execute("INSTALL httpfs; LOAD httpfs;")
     failures = ran = 0
     for name, text in docs:
-        for n, sql in enumerate(FENCE.findall(text), start=1):
+        for n, sql in enumerate(extract_sql(text), start=1):
             ran += 1
             where = f"{name} block {n}"
             try:

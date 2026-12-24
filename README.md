@@ -69,11 +69,16 @@ interpreter, endpoint and credentials as the upload, so it lists what the
 upload will change:
 
 ```bash
-eval "$(~/.cargo/bin/source-coop creds --format env)"
-export AWS_ENDPOINT_URL=https://data.source.coop
-env -u AWS_PROFILE $PY tools/publish.py              # dry run
-env -u AWS_PROFILE $PY tools/publish.py --confirm    # upload
+(
+  eval "$(~/.cargo/bin/source-coop creds --format env)"
+  export AWS_ENDPOINT_URL=https://data.source.coop
+  env -u AWS_PROFILE $PY tools/publish.py              # dry run
+  env -u AWS_PROFILE $PY tools/publish.py --confirm    # upload
+)
 ```
+
+The subshell keeps the Source Cooperative endpoint and credentials out of
+later commands, such as the next anonymous fetch from Capella's bucket.
 
 ## Checks
 

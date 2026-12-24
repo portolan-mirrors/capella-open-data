@@ -16,7 +16,8 @@ mkdir -p "$OUT"
 
 # AWS_PROFILE can point at an account that has no access to this bucket.
 # --no-sign-request does not use it, but unset it so no config is read.
-unset AWS_PROFILE
+# AWS_ENDPOINT_URL may still point at Source Cooperative after a publish.
+unset AWS_PROFILE AWS_ENDPOINT_URL
 
 aws s3 sync --no-sign-request --only-show-errors --delete \
   "$BUCKET/stac/" "$OUT/upstream-stac/"
