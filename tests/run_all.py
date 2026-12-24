@@ -18,6 +18,7 @@ TESTS = [
     "test_query_fences.py",
     "test_sync.py",
     "test_checksums.py",
+    "test_thumb_frame.py",
     "test_links.py",
     "test_publish.py",
     "test_upload_data.py",
