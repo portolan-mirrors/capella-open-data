@@ -585,6 +585,21 @@ def collect_title(members: list[dict]) -> str:
             + f" ({docs.plural(len(members), 'product')})")
 
 
+def value_note(column: str, by_year: dict) -> str:
+    """For a coded column (cfg.CODED_COLUMNS), the values that occur and how
+    many items carry each, computed from the items at build time."""
+    if column not in cfg.CODED_COLUMNS:
+        return ""
+    from collections import Counter
+    n = Counter(it["properties"].get(column) for its in by_year.values() for it in its)
+    missing = n.pop(None, 0)
+    for v in n:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", str(v)):
+            fail(f"{column} has a value that is not a plain code: {str(v)[:40]!r}")
+    vals = ", ".join(f"`{v}` ({c:,})" for v, c in n.most_common())
+    return f" Values: {vals}" + (f"; absent on {missing:,} items." if missing else ".")
+
+
 def collect_catalog(cid: str, collect: str, members: list[dict]) -> dict:
     """One subcatalog per collect: the products made from one acquisition."""
     members = sorted(members, key=lambda m: (PRODUCT_RANK.get(
@@ -600,7 +615,7 @@ def collect_catalog(cid: str, collect: str, members: list[dict]) -> dict:
          "title": "Collect README"},
         {"rel": "agents", "href": "./AGENTS.md", "type": "text/markdown",
          "title": "Collect agent guide"},
-    ]
+    ] + nav_links(f"{cid}/{collect}/catalog.json")
     for m in members:
         mp = m["properties"]
         links.append({"rel": "item", "href": f"./{m['id']}/{m['id']}.json",
@@ -616,6 +631,7 @@ def collect_catalog(cid: str, collect: str, members: list[dict]) -> dict:
                         f"(`capella:collect_id`): {kinds}. Each is one item. "
                         "See the collection's agent guide for how to read them."),
         "links": links,
+        **({"updated": up} if (up := source_updated(members)) else {}),
     }
 
 
@@ -746,8 +762,12 @@ def main() -> int:
         if item["properties"]["datetime"][:4] != year:
             year_mismatch += 1
         cid = cfg.collection_id(year)
-        by_year[year].append(transform_item(item, cid, notes[iid], sizes,
-                                            tiledb, missing, shared))
+        it = transform_item(item, cid, notes[iid], sizes, tiledb, missing, shared)
+        # `updated`: the newest LastModified of the item's product files,
+        # so it moves only when Capella replaces one of them.
+        if (up := source_updated([it])):
+            it["properties"]["updated"] = up
+        by_year[year].append(it)
     if missing:
         fail(f"{len(missing)} asset hrefs name no object in the bucket"
              f" listing, e.g. {missing[0]}")
@@ -792,7 +812,8 @@ def main() -> int:
     agents = agents.replace(INDEX_LIST, ",\n  ".join(
         f"'{docs.items_url(cfg.collection_id(y))}'" for y in sorted(by_year)))
     agents = agents.replace(COLUMNS, docs.table(["Column", "Meaning"], [
-        [f"`{c}`", cfg.COLUMN_NOTES.get(c, "New upstream field, not yet described.")]
+        [f"`{c}`", cfg.COLUMN_NOTES.get(c, "New upstream field, not yet described.")
+         + value_note(c, by_year)]
         for c in cfg.TOP_COLUMNS + props]))
     (OUT / "AGENTS.md").write_text(agents, encoding="utf-8")
 
@@ -853,6 +874,15 @@ def main() -> int:
     root["links"] = [x for x in root["links"] if x["rel"] != "child"]
     root["links"] = merge_links(root["links"], nav_links("catalog.json")) + gen
     root["updated"] = root_updated
+    # The checksum table is a link, not an asset: a catalog carries no assets
+    # (rashid PTL-AST-005). Its columns are documented in AGENTS.md.
+    if (OUT / "checksums.parquet").exists():
+        root["links"].append({
+            "rel": "related", "href": "./checksums.parquet",
+            "type": "application/vnd.apache.parquet",
+            "title": "sha256 of every product and sidecar file in Capella's "
+                     "bucket: key, etag, size, sha256 (the source of each "
+                     "item's file:checksum)"})
     write_json(OUT / "catalog.json", root)
     all_items = [it for y in years for it in by_year[y]]
     (OUT / "README.md").write_text(

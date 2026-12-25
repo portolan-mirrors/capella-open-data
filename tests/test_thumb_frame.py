@@ -30,14 +30,23 @@ out = tf.choose(data, (-180, -60, 180, 78))
 check(abs(tf.aspect(out) - 1.5) < 0.01, f"3:2 frame, got aspect {tf.aspect(out):.3f}")
 check(out[1] < data[1] and out[3] > data[3], f"the data is inside {out}")
 
-# Arctic and Antarctic collects (2024): too tall, frame.py's frame is kept.
+# Arctic and Antarctic collects (2024): too tall for 360 degrees, so the
+# frame widens past the antimeridian, stays 3:2 and contains the data.
 polar = (-176.6, -77.94, 179.2, 78.26)
-check(tf.choose(polar, (-180, -80, 180, 80)) == (-180, -80, 180, 80), "a polar extent keeps its frame")
+out = tf.choose(polar, (-180, -80, 180, 80))
+check(abs(tf.aspect(out) - 1.5) < 0.01, f"widened frame is 3:2, got {tf.aspect(out):.3f}")
+check(out[0] < -180 and out[2] > 180 and out[2] - out[0] <= tf.MAX_WIDTH,
+      f"widened past the antimeridian within MAX_WIDTH: {out}")
+check(out[1] < polar[1] and out[3] > polar[3], f"the polar data is inside {out}")
+
+# Too tall even at MAX_WIDTH: frame.py's frame is kept.
+check(tf.choose((-170, -84.9, 170, 84.9), (-180, -85, 180, 85)) == (-180, -85, 180, 85),
+      "an extent too tall to widen keeps its frame")
 
 # The CLI passes a kept frame through byte for byte.
 import subprocess  # noqa: E402
-given = "-180.000000,-80.368132,180.000000,80.627300"
-got = subprocess.run([sys.executable, str(Path(tf.__file__)), "-176.6,-77.94012906,179.2,78.26",
+given = "-180.000000,-85.000000,180.000000,85.000000"
+got = subprocess.run([sys.executable, str(Path(tf.__file__)), "-170,-84.9,170,84.9",
                       given], capture_output=True, text=True, check=True).stdout.strip()
 check(got == given, f"a kept frame passes through unrounded, got {got}")
 

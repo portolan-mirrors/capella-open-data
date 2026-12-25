@@ -6,9 +6,10 @@
 frame.py clamps a world-wide extent to the world width and then loses the
 3:2 browser-card shape. When its frame is not 3:2 in Web Mercator, and the
 data's latitudes fit a 3:2 world frame, this prints that world frame,
-centred on the data. Otherwise it prints frame.py's frame unchanged, so a
-year with both Arctic and Antarctic collects keeps its taller frame and no
-collect is cut off. Bboxes are w,s,e,n in degrees.
+centred on the data. When they are too far apart for one (Arctic and
+Antarctic collects in one year), it widens the frame past the antimeridian
+to keep 3:2 without cutting off a collect, up to MAX_WIDTH degrees.
+Otherwise it prints frame.py's frame unchanged. Bboxes are w,s,e,n in degrees.
 """
 from __future__ import annotations
 
@@ -17,7 +18,8 @@ import sys
 
 MAX_LAT = 85.0511
 HALF = 2 * math.pi * 2 / 3 / 2  # half the Mercator height of a 3:2 world frame
-MARGIN = 0.05                   # Mercator units kept around the data
+MARGIN = 0.12                   # Mercator units kept around the data (about 18 px at 1024 by 683)
+MAX_WIDTH = 420.0               # degrees: the widest frame worth rendering
 
 
 def merc_y(lat: float) -> float:
@@ -39,7 +41,15 @@ def choose(data: tuple[float, ...], framed: tuple[float, ...]) -> tuple[float, .
         return framed  # already 3:2: keep it
     lo, hi = merc_y(data[1]) - MARGIN, merc_y(data[3]) + MARGIN
     if hi - lo > 2 * HALF:
-        return framed  # cannot fit a 3:2 world frame without cropping
+        # Too tall for a 360-degree 3:2 frame. Widen the frame past the
+        # antimeridian instead of cropping a polar collect: the map repeats
+        # at the edges, so a collect near 180 degrees shows whole, once on
+        # each side. Past MAX_WIDTH the repeat would dominate; keep the frame.
+        width = math.degrees((hi - lo) * 1.5)
+        if width > MAX_WIDTH:
+            return framed
+        return (round(-width / 2, 3), round(merc_lat(lo), 3),
+                round(width / 2, 3), round(merc_lat(hi), 3))
     c = max(min((lo + hi) / 2, math.pi - HALF), -math.pi + HALF)
     return (-180.0, round(merc_lat(c - HALF), 3), 180.0, round(merc_lat(c + HALF), 3))
 

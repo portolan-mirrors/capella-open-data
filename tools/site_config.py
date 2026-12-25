@@ -25,6 +25,9 @@ AWS_REGISTRY_PAGE = "https://registry.opendata.aws/capella_opendata/"
 
 LICENSE = "CC-BY-4.0"
 LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/"
+# Capella's licensing terms for this collection, and the credit line they ask for.
+LICENSING_PAGE = "https://www.capellaspace.com/legal/data-licensing"
+CREDIT = "© Capella Space Corp, All Rights Reserved."
 
 SAR_EXT = "https://stac-extensions.github.io/sar/v1.0.0/schema.json"
 SAT_EXT = "https://stac-extensions.github.io/sat/v1.0.0/schema.json"
@@ -175,6 +178,12 @@ def write_styles(directory: Path, cid: str, year: str) -> None:
 # The item index columns, for the column table in the root AGENTS.md
 # (tools/build.py fills its @COLUMNS@ placeholder). A field that upstream
 # adds later is listed as not yet described, not dropped.
+# Coded columns: the AGENTS.md column table lists the values that occur, with
+# their item counts, computed at build time (tools/build.py value_note).
+CODED_COLUMNS = {"capella:collection_type", "capella:product_category",
+                 "capella:orbital_plane", "capella:image_formation_algorithm",
+                 "sar:instrument_mode", "sar:product_type"}
+
 COLUMN_NOTES = {
     "type": "Always `Feature`.",
     "stac_version": "STAC version of the item.",
@@ -218,16 +227,16 @@ COLUMN_NOTES = {
     "locale:datetime": "Local date and time with offset, upstream field.",
     "locale:timezone": "Time zone of the scene, upstream field.",
     "capella:collect_id": "Acquisition id (UUID). Join key: every product of one collect shares it. Count collects with `count(DISTINCT ...)`.",
-    "capella:collection_type": "Tasking class, such as `spotlight_ultra` or `stripmap_20`.",
-    "capella:product_category": "Upstream product category.",
+    "capella:collection_type": "Tasking class. The values ending in `_legacy` occur only in the upstream STAC; Capella's product pages do not define them.",
+    "capella:product_category": "Upstream product category; the upstream STAC does not define the values.",
     "capella:resolution_ground_range": "Ground-range resolution, metres.",
     "capella:squint_angle": "Squint angle, degrees.",
     "capella:look_angle": "Look angle, degrees.",
     "capella:layover_angle": "Layover angle, degrees.",
-    "capella:orbital_plane": "Orbital plane, upstream field.",
+    "capella:orbital_plane": "Orbital plane of the satellite, an upstream field; the upstream STAC defines neither the values nor a unit.",
     "capella:image_length": "Scene length; upstream gives no unit (metres fits the stated stripmap lengths).",
     "capella:image_width": "Scene width; upstream gives no unit.",
-    "capella:image_formation_algorithm": "Image formation algorithm, upstream field.",
+    "capella:image_formation_algorithm": "Image formation algorithm: `pfa` is the polar format algorithm, `backprojection` is time-domain backprojection.",
     "capella:rgt_id": "Upstream field, undocumented in the STAC.",
     "capella:rgt_deviation": "Upstream field, undocumented in the STAC.",
     "capella:cphd_shape": "Three-part shape of a CPHD product (moved here from `proj:shape`).",

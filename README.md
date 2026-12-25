@@ -99,9 +99,11 @@ endpoint_url = https://data.source.coop
 region = us-west-2
 ```
 
-Do not export `source-coop creds` into the shell instead: with static
-environment credentials the tools drop the profile and its endpoint, and
-the upload goes to AWS S3. The dry run uses the same interpreter, endpoint
+Prefer the profile to exporting `source-coop creds` into the shell: those
+are static credentials and can expire part-way through a long upload.
+`PUBLISH_ENDPOINT_URL` is what routes the tools to the gateway; without it,
+or an endpoint in the active profile, an upload goes to AWS S3. Unset any
+static AWS variables first, so they cannot shadow the profile. The dry run uses the same interpreter, endpoint
 and credentials as the upload, so it lists what the upload will change:
 
 ```bash

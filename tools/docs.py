@@ -191,13 +191,15 @@ def collect_readme(cid: str, collect: str, sub: dict, members: list[dict]) -> st
             facts.append([label, md(p[key])])
     return "\n".join([
         f"# {md(sub['title'])}", "",
+        nav_line(f"{cid}/{collect}/catalog.json"), "",
         f"One Capella acquisition, `capella:collect_id` = `{collect}`, and "
         f"the {plural(len(members), 'product')} made from it. Part of the "
         f"[{cfg.collection_title(cid[-4:])}](../README.md) collection.", "",
         table(["Field", "Value"], facts), "",
         table(["Item", "Product", "Polarization", "Product file"], rows), "",
-        "The product files stay in Capella's public bucket. Credit Capella "
-        f"Space ([CC BY 4.0]({cfg.LICENSE_URL})).", ""])
+        "The product files stay in Capella's public bucket "
+        f"([CC BY 4.0]({cfg.LICENSE_URL})). Credit them as \"{cfg.CREDIT}\" "
+        f"and say what you changed ([Capella's terms]({cfg.LICENSING_PAGE})).", ""])
 
 
 def collect_agents(cid: str, collect: str, members: list[dict]) -> str:
@@ -463,8 +465,17 @@ def collection_agents(year: str, coll: dict, items: list[dict],
         "",
         f"## Coordinate systems in {year}",
         "",
-        f"- {len(geo):,} GEO and GEC items. {utm:,} use a WGS 84 UTM zone: "
-        + ", ".join(f"`{c}` ({n})" for c, n in codes.most_common() if is_utm(c)) + ".",
+        f"- {len(geo):,} GEO and GEC items. {utm:,} use one of "
+        f"{plural(sum(1 for c in codes if is_utm(c)), 'WGS 84 UTM zone')}. "
+        "List the codes with their counts:",
+        "",
+        "  ```sql",
+        "  SELECT \"proj:code\", count(*) AS items",
+        f"  FROM read_parquet('{url}')",
+        "  WHERE \"sar:product_type\" IN ('GEO', 'GEC')",
+        "  GROUP BY ALL ORDER BY items DESC;",
+        "  ```",
+        "",
     ]
     other = [(c, n) for c, n in codes.most_common() if not is_utm(c)]
     if other:
@@ -653,8 +664,9 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "reader can refuse them. They are linked as upstream source files.",
         "- SLC, SICD, SIDD and CPHD items have no `proj:code`. Their item "
         "geometry is an approximate ground footprint.",
-        "- The bucket serves CORS to any origin, but it does not expose "
-        "`Content-Range` or `Content-Length` to browser scripts.",
+        "- The bucket serves CORS to any origin, but it exposes only `ETag` "
+        "beyond the safelisted headers. A browser script cannot read "
+        "`Content-Range`, which some range readers use to learn a file's size.",
         "- `file:checksum` on a product file is the digest the mirror "
         "computed when it last saw the file. Capella can replace a file in "
         "place; the next daily sync hashes it again.",
@@ -705,7 +717,9 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "## License",
         "",
         "[CC BY 4.0](" + cfg.LICENSE_URL + "), per the [AWS registry entry]("
-        + cfg.AWS_REGISTRY_PAGE + "). Credit Capella Space. The upstream "
+        + cfg.AWS_REGISTRY_PAGE + ") and [Capella's licensing terms]("
+        + cfg.LICENSING_PAGE + "). Those terms ask you to credit \""
+        + cfg.CREDIT + "\" and to say if you made changes. The upstream "
         "collections say `proprietary` in their `license` field. Every "
         "collection here says `CC-BY-4.0`.",
         "",

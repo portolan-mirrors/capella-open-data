@@ -85,10 +85,8 @@ One row per item. Property columns keep their STAC names.
   group that lists the item, so unnest it before you count by use case.
   Upstream spells one group "Disaster Reponse" for some items. The build
   merges it into "Disaster Response".
-- **Upstream license field.** The upstream collections say `proprietary`. The
-  [AWS registry entry](https://registry.opendata.aws/capella_opendata/) says
-  CC BY 4.0, and the upstream `license` links point at CC BY 4.0. This
-  catalog uses `CC-BY-4.0`.
+- **Upstream license field.** Upstream says `proprietary`; this catalog
+  says `CC-BY-4.0`. The README explains why and gives the credit line.
 - **Not strict COGs.** The GEO and GEC GeoTIFFs have 512 by 512 tiles,
   DEFLATE compression, internal overviews, and all headers at the start of
   the file. `rio cogeo validate` rejected every file of a stratified sample taken on
@@ -109,9 +107,13 @@ One row per item. Property columns keep their STAC names.
   reproduce an older result.
 - **Checksums.** `file:size` comes from the bucket listing. `file:checksum`
   is the sha2-256 multihash of the bytes, computed by streaming each file
-  once; `checksums.parquet` at the catalog root has every digest by object
-  key. Verify a download against it. A file Capella replaced after the last
-  sync can differ until the next sync.
+  once. `checksums.parquet`, linked from the root catalog (`rel: related`), has one
+  row per object under `data/` and `capella-beta-imagery/` in Capella's
+  bucket (product files and their sidecars; TileDB arrays aside): `key` (the
+  object key under `s3://capella-open-data/`), `etag` (the S3 ETag, without
+  quotes), `size` (bytes) and `sha256` (hex digest, without the `1220`
+  multihash prefix). Verify a download against it. A file Capella replaced
+  after the last sync can differ until the next sync.
 
 ## Structure
 

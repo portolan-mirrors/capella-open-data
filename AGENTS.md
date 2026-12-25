@@ -44,10 +44,10 @@ The daily `sync.yml` workflow republishes what changed upstream, with the org
 OIDC role (`README.md`, "How this mirror stays current"). A change to the
 build, the docs or the thumbnails is published by hand after it merges to
 `main`: the steps are in `README.md`, through the `source-coop-proxy` AWS
-profile (`credential_process = source-coop creds`) with
-`PUBLISH_WRITE_PREFIX`/`PUBLISH_ENDPOINT_URL` pointing at the gateway. Never
-export `source-coop creds` into the environment: the upload then goes to
-AWS S3.
+profile (`credential_process = source-coop creds`), which refreshes during
+a long upload, with `PUBLISH_WRITE_PREFIX`/`PUBLISH_ENDPOINT_URL` pointing at
+the gateway. `PUBLISH_ENDPOINT_URL` selects the gateway: without it an
+upload goes to AWS S3. Static exported credentials can expire mid-upload.
 Publishing never deletes. Remove a stale object from the bucket by hand.
 
 `sync/state.json` is written only by `tools/sync.py`. Do not edit it by
