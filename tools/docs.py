@@ -739,10 +739,13 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "item's `updated` is the newest `LastModified` of its own files. "
         "When the items change, the outgoing index stays published under "
         "`versions/` and is listed as a `version-<date>` asset with the role "
-        "`archive`. When Capella only re-uploads product files in place, the "
-        "year is republished with the new `capella:source_updated` and item "
-        "`updated` values, and the replaced index, which differs only in "
-        "`updated`, is not archived. The thumbnails are rendered by a "
+        "`archive`. A product file replaced with different bytes changes its "
+        "item's `file:checksum`, so it counts as an item change and the "
+        "outgoing index is archived. When Capella re-uploads product files "
+        "with the same bytes, so that nothing in the items but `updated` "
+        "changes, the year is republished with the new "
+        "`capella:source_updated` and item `updated` values, and the "
+        "replaced index, which differs only in `updated`, is not archived. The thumbnails are rendered by a "
         "maintainer and can lag a sync by a few collects. The [source "
         "repository](" + cfg.REPO_URL + ") explains the job.",
         "",
