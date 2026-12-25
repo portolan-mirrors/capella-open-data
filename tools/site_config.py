@@ -237,7 +237,7 @@ COLUMN_NOTES = {
     "capella:orbital_plane": "Orbital plane of the satellite, an upstream field; the upstream STAC defines neither the values nor a unit.",
     "capella:image_length": "Scene length; upstream gives no unit (metres fits the stated stripmap lengths).",
     "capella:image_width": "Scene width; upstream gives no unit.",
-    "capella:image_formation_algorithm": "Image formation algorithm: `pfa` is the polar format algorithm, `backprojection` is time-domain backprojection.",
+    "capella:image_formation_algorithm": "Image formation algorithm, an upstream field; the upstream STAC lists the values but does not define them.",
     "capella:rgt_id": "Upstream field, undocumented in the STAC.",
     "capella:rgt_deviation": "Upstream field, undocumented in the STAC.",
     "capella:cphd_shape": "Three-part shape of a CPHD product (moved here from `proj:shape`).",
