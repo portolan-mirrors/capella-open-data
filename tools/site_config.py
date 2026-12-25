@@ -116,9 +116,7 @@ STYLES = [
      "description": "Ascending and descending passes. Repeat-pass "
                     "interferometry needs the same direction."},
     {"id": "incidence-angle", "title": "Collects by incidence angle",
-     "description": "Incidence angle at scene centre, in 10-degree bands. "
-                    "Steeper angles mean less layover and more shadow-free "
-                    "ground."},
+     "description": "Incidence angle at scene centre, in 10-degree bands."},
 ]
 
 
