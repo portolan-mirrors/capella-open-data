@@ -619,8 +619,12 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "products:",
         "",
         table(["Product", "What it is", "Map-projected"], [
-            [f"`{p}`", PRODUCT_LABEL[p], "yes: `proj:code` when it is a projected code; for `EPSG:6326` (a datum code) or no code, the file's own CRS"
+            [f"`{p}`", PRODUCT_LABEL[p], "yes"
              if p in ("GEO", "GEC", "CSI") else "no"] for p in PRODUCT_ORDER]),
+        "",
+        "For a map-projected product, take the CRS from `proj:code` when it "
+        "is a projected code. For `EPSG:6326` (a datum code) or no code, read "
+        "the file's own CRS.",
         "",
         "The [SAR Imagery Products Guide](" + CAPELLA_PRODUCTS_DOC + ") "
         "defines each product type. Capella's [collect modes page]("
@@ -663,8 +667,8 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "reader can refuse them. They are linked as upstream source files.",
         "- SLC, SICD, SIDD and CPHD items have no `proj:code`. Their item "
         "geometry is an approximate ground footprint.",
-        "- The bucket serves CORS to any origin, but it exposes only `ETag` "
-        "beyond the safelisted headers. A browser script cannot read "
+        "- The bucket serves CORS to any origin, but beyond the safelisted "
+        "headers it exposes only `ETag` and `x-amz-meta-custom-header`. A browser script cannot read "
         "`Content-Range`, which some range readers use to learn a file's size.",
         "- `file:checksum` on a product file is the digest the mirror "
         "computed when it last saw the file. Capella can replace a file in "
