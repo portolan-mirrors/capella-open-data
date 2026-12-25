@@ -29,7 +29,9 @@ was published before, prepare archives the outgoing item index:
    tools/upload_data.py, and records the version in the state.
 
 A year whose items are the same but whose product files were replaced in
-place (capella:source_updated moved) is republished without a new version.
+place (capella:source_updated moved) is republished without a new version:
+its items' `updated` moves, which items_digest leaves out, so the replaced
+index differs from the new one only in that column.
 
 Then it writes sync/state.json and builds again, so each changed collection
 gets its new `updated`, its archive assets and new indexes. Unchanged years

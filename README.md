@@ -139,8 +139,11 @@ runs daily at 06:40 UTC, with no person or agent in the loop:
    `file:checksum`, and stages it as `<year>/versions/<date>.parquet`. It
    writes the new state and builds again, with the new `updated` and a
    `version-<date>` archive asset for each staged index. A year whose items
-   are the same but whose product files were replaced in place gets only its
-   new `capella:source_updated`. Unchanged years rebuild byte for byte.
+   are the same but whose product files were replaced in place is a
+   metadata-only change. Its `capella:source_updated` and its items'
+   `updated` move, and it is republished without a new version: the
+   replaced index differs from the new one only in `updated`. Unchanged
+   years rebuild byte for byte.
 3. **Gate.** `tests/run_all.py`, the same gates as `ci.yml`.
 4. **Publish.** The job assumes the org role
    `arn:aws:iam::939788573396:role/source-coop-portolan-mirrors` through

@@ -6,7 +6,7 @@
   ],
   "id": "capella-open-data",
   "title": "Capella Space Open Data (X-band SAR)",
-  "description": "A mirror of the [Capella Space Open Data](https://registry.opendata.aws/capella_opendata/) archive: X-band synthetic aperture radar collects from 2021 onward, in spotlight, sliding spotlight and stripmap modes, as complex (SLC, SICD, CPHD) and geocoded (GEO, GEC, SIDD) products. One collection per acquisition year. The imagery stays in Capella's public AWS bucket. This catalog adds item indexes, footprint maps and docs. Licensed CC BY 4.0 by Capella Space. Read the [agent guide](AGENTS.md) first.",
+  "description": "A mirror of the [Capella Space Open Data](https://registry.opendata.aws/capella_opendata/) archive: X-band synthetic aperture radar collects from 2021 onward, in spotlight, sliding spotlight and stripmap modes, as complex (SLC, SICD, CPHD) and detected (GEO, GEC, SIDD) products. One collection per acquisition year. The imagery stays in Capella's public AWS bucket. This catalog adds item indexes, footprint maps and docs. Licensed CC BY 4.0 by Capella Space. Read the [agent guide](AGENTS.md) first.",
   "links": [
     {
       "rel": "root",

@@ -3,44 +3,44 @@
   "collections": {
     "capella-sar-2021": {
       "items": 590,
-      "items_digest": "56722b3435d4148db98908f9cc08c6045e0251b21da8ed3535c88303dc434ae9",
+      "items_digest": "8bdcf32d99152a9cfc6e2d8212f89e44231ba51901ce9a093dce49a23119c32b",
       "source_updated": "2026-12-24T07:08:57Z",
-      "updated": "2026-12-25T07:59:59Z",
+      "updated": "2026-12-25T08:58:42Z",
       "versions": []
     },
     "capella-sar-2022": {
       "items": 507,
-      "items_digest": "fd844f4d56e2b7fbc1c3745dacae74a4a2773a5574736596309f8b795b4bf3a8",
+      "items_digest": "0f65195bfdc35c74597eb3c9b9177ecc420b2a46299f7e889edfd75e3954c39c",
       "source_updated": "2026-01-28T07:29:17Z",
-      "updated": "2026-12-25T07:59:59Z",
+      "updated": "2026-12-25T08:58:42Z",
       "versions": []
     },
     "capella-sar-2023": {
       "items": 536,
-      "items_digest": "d6ee5e0f7bf0f876a617b478f653d683ab0cce88467c892170fe02f6618fb22a",
+      "items_digest": "9033301fe913763495585fe6aa008f2238cac695c6854a2e5301bac9742f1577",
       "source_updated": "2026-10-21T07:10:31Z",
-      "updated": "2026-12-25T07:59:59Z",
+      "updated": "2026-12-25T08:58:42Z",
       "versions": []
     },
     "capella-sar-2024": {
       "items": 5339,
-      "items_digest": "237233d049c8eafbad4d1a323e14fd830809da17483e5feb706e90ea2e5e1aeb",
+      "items_digest": "576ae2faea97783530428adb466cb059136e0345918e94323cf79a8e37190c2e",
       "source_updated": "2026-04-01T07:11:26Z",
-      "updated": "2026-12-25T07:59:59Z",
+      "updated": "2026-12-25T08:58:42Z",
       "versions": []
     },
     "capella-sar-2025": {
       "items": 2326,
-      "items_digest": "03508f0deec856b8518197106516b8c64e6d25338af54c841ea48f7fe915789c",
+      "items_digest": "21fcd03067e92cde51b65fdfd309e8b53fc3b17f19fdd5cf093cafe2d1fbb35f",
       "source_updated": "2026-10-20T07:10:21Z",
-      "updated": "2026-12-25T07:59:59Z",
+      "updated": "2026-12-25T08:58:42Z",
       "versions": []
     },
     "capella-sar-2026": {
       "items": 701,
-      "items_digest": "c7cc3c30dc26d44b23d0f96983c99a6ffb7a0d1e25bfda71a6d422eeeca8e9e3",
+      "items_digest": "a3dcefe25ecbf0b548454bc438f1dcd985cd7ae8efd293b1c4c085cfa9629f4f",
       "source_updated": "2026-12-18T07:11:34Z",
-      "updated": "2026-12-25T07:59:59Z",
+      "updated": "2026-12-25T08:58:42Z",
       "versions": []
     }
   },

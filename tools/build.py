@@ -526,12 +526,19 @@ def merge_links(existing: list[dict], generated: list[dict]) -> list[dict]:
 
 
 def items_digest(items: list[dict]) -> str:
-    """sha256 over the items as write_json serializes them, in id order.
-    Equal digests mean the published item files are byte for byte the same.
+    """sha256 over the items as write_json serializes them, in id order,
+    leaving out each item's `updated`. Equal digests mean the published
+    item files are the same apart from `updated`.
     A key reorder upstream counts as a change, because it changes the
     published bytes."""
     h = hashlib.sha256()
     for it in sorted(items, key=lambda i: i["id"]):
+        # `updated` comes from the files' LastModified, which source_updated
+        # tracks apart: a file re-uploaded in place moves it, and the year is
+        # republished as a metadata-only change, without a new version.
+        if "updated" in it.get("properties", {}):
+            props = {k: v for k, v in it["properties"].items() if k != "updated"}
+            it = {**it, "properties": props}
         h.update(json_text(it).encode())
     return h.hexdigest()
 
@@ -811,6 +818,12 @@ def main() -> int:
         fail(f"upstream property names are not plain identifiers: {bad[:3]!r}")
     agents = agents.replace(INDEX_LIST, ",\n  ".join(
         f"'{docs.items_url(cfg.collection_id(y))}'" for y in sorted(by_year)))
+    # A property the build itself adds must say what it is: the fallback
+    # text is true only of fields that upstream added.
+    upstream_props = {k for item, _ in raw.values() for k in item["properties"]}
+    undocumented = [k for k in props if k not in upstream_props and k not in cfg.COLUMN_NOTES]
+    if undocumented:
+        fail(f"tools/site_config.py COLUMN_NOTES lacks the build's own columns: {undocumented}")
     agents = agents.replace(COLUMNS, docs.table(["Column", "Meaning"], [
         [f"`{c}`", cfg.COLUMN_NOTES.get(c, "New upstream field, not yet described.")
          + value_note(c, by_year)]

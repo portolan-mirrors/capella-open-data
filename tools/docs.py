@@ -354,9 +354,8 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
                     [(p, len(c)) for p, c in by_key(items, "platform").items()]),
         "",
         f"The five largest GEO scenes of {year} by ground area, from "
-        "`capella:image_length` and `capella:image_width`. Upstream gives no "
-        "unit. Metres fit the 20, 50 and 100 km stripmap lengths on the "
-        "[collection types page](" + CAPELLA_TYPES_DOC + ").",
+        "`capella:image_length` and `capella:image_width` (taken as metres: "
+        "see [Known limitations](../README.md#known-limitations)).",
         "",
         largest_scenes(items),
         "",
@@ -383,9 +382,9 @@ def collection_readme(year: str, coll: dict, items: list[dict]) -> str:
         lines += ["## IEEE GRSS 2026 data contest", "",
                   f"{len(contest):,} collects of {year} are in the "
                   "[upstream contest collection](" + CONTEST_PAGE + ") "
-                  "(`capella:ieee_data_contest_2026`). The IEEE GRSS Image "
-                  "Analysis and Data Fusion technical committee organizes "
-                  "the contest with Capella Space.", ""]
+                  "(`capella:ieee_data_contest_2026`; the [root README]"
+                  "(../README.md#how-the-upstream-views-were-merged) says "
+                  "who runs the contest).", ""]
     if capitals:
         top = capitals[:10]
         lines += [f"## The upstream capital view in {year}", "",
@@ -670,6 +669,10 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "- `file:checksum` on a product file is the digest the mirror "
         "computed when it last saw the file. Capella can replace a file in "
         "place; the next daily sync hashes it again.",
+        "- `capella:image_length` and `capella:image_width` have no unit "
+        "upstream. Metres fit the 20, 50 and 100 km stripmap lengths on the "
+        "[collection types page](" + CAPELLA_TYPES_DOC + "), so the year "
+        "READMEs read them as metres.",
         "- The archive is not a time series of fixed sites. The InSAR and "
         "contest stacks are the repeat coverage that upstream labels. To "
         "look for more, compare the footprints of different "
@@ -704,6 +707,9 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
             [(k, v["unique ids"], memberships if "use-case" in k else v.get("item links"))
              for k, v in counts.items() if isinstance(v, dict)]),
         "",
+        "The contest view is the [upstream contest collection](" + CONTEST_PAGE
+        + "). The IEEE GRSS Image Analysis and Data Fusion technical committee "
+        "organizes the contest with Capella Space. "
         "The use-case view links more items than it holds, because "
         "an item can sit in more than one use case. The capital and contest "
         "views cover a subset.",

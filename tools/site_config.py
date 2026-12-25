@@ -226,6 +226,7 @@ COLUMN_NOTES = {
     "locale:time": "Local time of the acquisition, upstream field.",
     "locale:datetime": "Local date and time with offset, upstream field.",
     "locale:timezone": "Time zone of the scene, upstream field.",
+    "updated": "This mirror: the newest `LastModified` of the item's product files in Capella's bucket (UTC). It moves when Capella replaces a file in place.",
     "capella:collect_id": "Acquisition id (UUID). Join key: every product of one collect shares it. Count collects with `count(DISTINCT ...)`.",
     "capella:collection_type": "Tasking class. The values ending in `_legacy` occur only in the upstream STAC; Capella's product pages do not define them.",
     "capella:product_category": "Upstream product category; the upstream STAC does not define the values.",

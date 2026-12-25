@@ -224,6 +224,32 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg.write_styles(Path(tmp) / "styles", "capella-sar-2031", "2031")
     check((Path(tmp) / "styles" / "imaging-mode.json").exists(), "fallback palette")
 
+# A product file re-uploaded in place moves its LastModified. That moves the
+# item's `updated` and the year's source_updated, but not items_digest, so
+# the sync treats it as a metadata-only change (no new version).
+key = "data/x/a.tif"
+href = "https://capella-open-data.s3.us-west-2.amazonaws.com/" + key
+it = {"id": "a", "properties": {"datetime": "2024-01-01T00:00:00Z"},
+      "assets": {"HH": {"href": href, "roles": ["data", "source"]}}}
+saved = dict(build.MTIMES)
+try:
+    build.MTIMES.clear()
+    build.MTIMES[key] = "2024-01-01T00:00:00Z"
+    one = json.loads(json.dumps(it))
+    one["properties"]["updated"] = build.source_updated([one])
+    build.MTIMES[key] = "2025-06-01T00:00:00Z"
+    two = json.loads(json.dumps(it))
+    two["properties"]["updated"] = build.source_updated([two])
+    check(one["properties"]["updated"] != two["properties"]["updated"], "updated follows LastModified")
+    check(build.items_digest([one]) == build.items_digest([two]),
+          "items_digest ignores updated, so an in-place re-upload is metadata-only")
+    three = json.loads(json.dumps(two))
+    three["properties"]["datetime"] = "2024-01-02T00:00:00Z"
+    check(build.items_digest([three]) != build.items_digest([two]), "a real change moves the digest")
+finally:
+    build.MTIMES.clear()
+    build.MTIMES.update(saved)
+
 for e in errors:
     print(f"error  {e}")
 if errors:
