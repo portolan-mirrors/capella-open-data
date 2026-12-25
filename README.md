@@ -66,8 +66,8 @@ sha256 of every object under `data/` and `capella-beta-imagery/` (TileDB
 arrays aside), with its key, ETag and size. It is published at the catalog
 root, and `tools/fetch_upstream.sh` starts from the published copy.
 `tools/checksums.py` streams through sha256 only the objects whose ETag or
-size changed. The first run streamed the whole archive, 32.5 TB, in about
-ten hours with 16 streams in us-west-2.
+size changed. The first run, on 2026-12-24, streamed the whole archive (20,703 objects,
+32.5 TB) in 596 minutes with 16 streams in us-west-2, at 0.91 GB/s.
 
 After a style change, re-render the thumbnails with `tools/thumbnails.sh`
 and look at each image. Then run `tools/build.py` and
@@ -87,23 +87,36 @@ indexes, uploads them, publishes, verifies and commits the state, in that
 order. `tools/publish.py` also refuses while a staged archive under
 `build/archive/` is not in the bucket. CI writes to
 the real bucket (`write_prefix` in `catalog.publish.yaml`) with the org OIDC
-role. A maintainer writes through the Source Cooperative gateway with
-`source-coop` CLI credentials. The dry run uses the same interpreter,
-endpoint and credentials as the upload, so it lists what the upload will
-change:
+role. A maintainer writes through the Source Cooperative gateway with an AWS
+profile whose `credential_process` is the `source-coop` CLI, so a long
+upload refreshes its credentials instead of expiring part-way:
+
+```ini
+# ~/.aws/config
+[profile source-coop-proxy]
+credential_process = source-coop creds
+endpoint_url = https://data.source.coop
+region = us-west-2
+```
+
+Do not export `source-coop creds` into the shell instead: with static
+environment credentials the tools drop the profile and its endpoint, and
+the upload goes to AWS S3. The dry run uses the same interpreter, endpoint
+and credentials as the upload, so it lists what the upload will change:
 
 ```bash
 (
-  eval "$(~/.cargo/bin/source-coop creds --format env)"
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export AWS_PROFILE=source-coop-proxy
   export PUBLISH_WRITE_PREFIX=s3://portolan-mirrors/capella-open-data
   export PUBLISH_ENDPOINT_URL=https://data.source.coop
-  env -u AWS_PROFILE $PY tools/publish.py              # dry run
-  env -u AWS_PROFILE $PY tools/publish.py --confirm    # upload
+  $PY tools/publish.py              # dry run
+  $PY tools/publish.py --confirm    # upload
 )
 ```
 
-The subshell keeps the Source Cooperative endpoint and credentials out of
-later commands, such as the next anonymous fetch from Capella's bucket.
+The subshell keeps the gateway profile out of later commands, such as the
+next anonymous fetch from Capella's bucket.
 
 ## How this mirror stays current
 
