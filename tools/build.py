@@ -65,6 +65,8 @@ POLARIZATIONS = ("HH", "HV", "VH", "VV")
 
 # Upstream spells one use case two ways. Both mean the same group.
 USE_CASE_SPELLING = {"Disaster Reponse": "Disaster Response"}
+# Upstream InSAR site titles that name one site two ways.
+STACK_SPELLING = {"Palasaides, CA": "Palisades, CA"}
 
 
 def load(path: Path) -> dict:
@@ -162,6 +164,7 @@ def read_views(ids: set[str]) -> tuple[dict, dict]:
                         fail(f"{path} is under no child of {uc_dir.name}")
                     d = d.parent
                 stack = " ".join(load(d / "collection.json")["title"].split())
+                stack = STACK_SPELLING.get(stack, stack)
             for i in members:
                 if i not in ids:
                     fail(f"use case {top} links {i}, absent from the date view")

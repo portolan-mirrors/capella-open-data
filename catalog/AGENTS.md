@@ -84,7 +84,9 @@ One row per item. Property columns keep their STAC names.
 - **Use cases are a list.** `capella:use_cases` holds every upstream use-case
   group that lists the item, so unnest it before you count by use case.
   Upstream spells one group "Disaster Reponse" for some items. The build
-  merges it into "Disaster Response".
+  merges it into "Disaster Response". Likewise one upstream InSAR site is
+  titled both "Palasaides, CA" and "Palisades, CA"; `capella:insar_stack`
+  says "Palisades, CA" for both.
 - **Upstream license field.** Upstream says `proprietary`; this catalog
   says `CC-BY-4.0`. The README explains why and gives the credit line.
 - **Not strict COGs.** The GEO and GEC GeoTIFFs have 512 by 512 tiles,
