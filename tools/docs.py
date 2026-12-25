@@ -733,12 +733,16 @@ def root_readme(root: dict, by_year: dict, counts: dict) -> str:
         "",
         "A scheduled job checks Capella's bucket every day. When its listing "
         "changed, the job rebuilds the catalog and republishes only the years "
-        "whose items changed. Each collection's `updated` is the time of the "
-        "sync that last changed its items. `capella:source_updated` is the "
-        "newest `LastModified` of its product files in Capella's bucket. "
-        "When a sync replaces a year's item index, the outgoing index stays "
-        "published under `versions/` and is listed as a `version-<date>` "
-        "asset with the role `archive`. The thumbnails are rendered by a "
+        "that changed. Each collection's `updated` is the time of the sync "
+        "that last changed its items. `capella:source_updated` is the newest "
+        "`LastModified` of its product files in Capella's bucket, and each "
+        "item's `updated` is the newest `LastModified` of its own files. "
+        "When the items change, the outgoing index stays published under "
+        "`versions/` and is listed as a `version-<date>` asset with the role "
+        "`archive`. When Capella only re-uploads product files in place, the "
+        "year is republished with the new `capella:source_updated` and item "
+        "`updated` values, and the replaced index, which differs only in "
+        "`updated`, is not archived. The thumbnails are rendered by a "
         "maintainer and can lag a sync by a few collects. The [source "
         "repository](" + cfg.REPO_URL + ") explains the job.",
         "",
