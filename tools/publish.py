@@ -105,7 +105,9 @@ def load_config(path: Path = CONFIG) -> dict[str, str]:
     nesting to it.
 
     ``write_prefix``, ``public_base`` and ``publish_dir`` are required.
-    ``region`` and ``profile`` are optional scalars and may be absent or empty.
+    ``region``, ``profile`` and ``endpoint_url`` are optional scalars and may
+    be absent or empty. ``endpoint_url`` targets an S3-compatible host such
+    as Source Cooperative, which does not serve from AWS S3.
     """
     config: dict[str, str] = {}
     for line in path.read_text().splitlines():
@@ -114,6 +116,16 @@ def load_config(path: Path = CONFIG) -> dict[str, str]:
             continue
         key, value = line.split(":", 1)
         config[key.strip()] = value.strip().strip("'\"")
+    # A maintainer publishing by hand with source-coop CLI credentials writes
+    # through the data.source.coop gateway, where the bucket is the account
+    # (s3://portolan-mirrors/<product>). CI writes to the real bucket with
+    # the org OIDC role. These two variables select the gateway without an
+    # edit to this file. They change where bytes go, never which files go.
+    import os
+    for env, key in (("PUBLISH_WRITE_PREFIX", "write_prefix"),
+                     ("PUBLISH_ENDPOINT_URL", "endpoint_url")):
+        if os.environ.get(env):
+            config[key] = os.environ[env]
     missing = {"write_prefix", "public_base", "publish_dir"} - config.keys()
     if missing:
         sys.exit(f"{path.name} is missing: {', '.join(sorted(missing))}")
@@ -214,10 +226,100 @@ def aws_session(config: dict[str, str]):
     """
     import boto3
 
+    # In CI there is no named profile: credentials arrive as environment
+    # variables. Honour the configured profile only when it exists locally.
+    import os
+    profile = config.get("profile") or None
+    if os.environ.get("AWS_ACCESS_KEY_ID"):
+        profile = None
     return boto3.Session(
-        profile_name=config.get("profile") or None,
+        profile_name=profile,
         region_name=config.get("region") or None,
     )
+
+
+# Source Cooperative sits behind a CDN that answers 524 when its origin takes
+# too long on an UploadPart. botocore's standard retry mode covers 500, 502,
+# 503 and 504 but not 524, so a part that times out fails the whole file. Both
+# 2022 and 2023 died this way after their data had already been rebuilt.
+RETRY_STATUS = {500, 502, 503, 504, 520, 522, 524}
+# A dropped connection carries no HTTP status at all, so a status-only rule
+# never retries it. A 1.3 GB archive is twenty-odd parts, and losing any one of
+# them failed the whole file: "Could not connect to the endpoint URL ...
+# partNumber=7". Matched by class name to avoid importing botocore here, which
+# the dry-run and test paths deliberately run without.
+RETRY_EXCEPTIONS = {
+    "EndpointConnectionError", "ConnectionClosedError", "ConnectTimeoutError",
+    "ReadTimeoutError", "ConnectionError", "IncompleteReadError",
+    "ResponseStreamingError", "RemoteDisconnected", "ProtocolError",
+}
+UPLOAD_ATTEMPTS = 6
+
+
+def client_config():
+    """botocore retry and timeout settings, or None when botocore is absent.
+
+    Returning None rather than raising keeps the dry-run and test paths, which
+    never touch AWS, working without boto3 installed.
+    """
+    try:
+        from botocore.config import Config
+    except ImportError:
+        return None
+    return Config(retries={"max_attempts": 10, "mode": "standard"},
+                  read_timeout=180, connect_timeout=30)
+
+
+def transfer_config():
+    """Multipart settings, or None when boto3 is absent.
+
+    Larger parts mean fewer requests and so fewer chances to hit a timeout: a
+    460 MB file is 58 parts at the 8 MB default and 8 parts at 64 MB.
+    """
+    try:
+        from boto3.s3.transfer import TransferConfig
+    except ImportError:
+        return None
+    return TransferConfig(multipart_threshold=64 * 1024 * 1024,
+                          multipart_chunksize=64 * 1024 * 1024,
+                          max_concurrency=4, use_threads=True)
+
+
+def s3_client(session, config: dict[str, str]):
+    """An S3 client honoring ``endpoint_url`` when the config sets one.
+
+    Source Cooperative serves S3 at its own host, so a client built without
+    the endpoint silently talks to AWS instead.
+    """
+    kwargs = {}
+    endpoint = config.get("endpoint_url") or None
+    if endpoint:
+        kwargs["endpoint_url"] = endpoint
+    cfg = client_config()
+    if cfg is not None:
+        kwargs["config"] = cfg
+    return session.client("s3", **kwargs)
+
+
+def status_of(exc) -> int | None:
+    meta = getattr(exc, "response", None) or {}
+    return (meta.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+
+
+def is_transient(exc) -> bool:
+    """Worth another attempt: a gateway status, or a lost connection.
+
+    boto3's upload_file wraps a ClientError in S3UploadFailedError, so the
+    status sits on a cause in the chain. Walk the chain."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if status_of(exc) in RETRY_STATUS:
+            return True
+        if any(t.__name__ in RETRY_EXCEPTIONS for t in type(exc).__mro__):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def remote_index(
@@ -225,7 +327,7 @@ def remote_index(
 ) -> dict[str, tuple[int, str]]:
     """Size and ETag for every object under the prefix, or {} when unreadable."""
     try:
-        client = aws_session(config).client("s3")
+        client = s3_client(aws_session(config), config)
         index = {}
         paginator = client.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
@@ -241,7 +343,7 @@ def remote_index(
         return {}
 
 
-def upload_all(session, bucket: str, uploads: list[Upload]) -> list[str]:
+def upload_all(session, bucket: str, uploads: list[Upload], config: dict[str, str] | None = None) -> list[str]:
     """Upload every object on a bounded pool. Returns the keys that failed.
 
     Every upload is attempted. One failure does not cancel the rest, so the
@@ -259,16 +361,33 @@ def upload_all(session, bucket: str, uploads: list[Upload]) -> list[str]:
         if existing is not None:
             return existing
         with new_client:
-            thread_state.client = session.client("s3")
+            thread_state.client = s3_client(session, config or {})
         return thread_state.client
 
+    xfer = transfer_config()
+
     def put(upload: Upload) -> None:
-        client().upload_file(
-            str(upload.local),
-            bucket,
-            upload.key,
-            ExtraArgs={"ContentType": upload.content_type},
-        )
+        # Retry the whole file on a gateway-class failure. Uploading a part
+        # twice is safe: multipart parts are addressed by number, so a repeat
+        # replaces rather than appends.
+        import time
+
+        extra = {"ExtraArgs": {"ContentType": upload.content_type}}
+        if xfer is not None:
+            extra["Config"] = xfer
+        for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+            try:
+                client().upload_file(
+                    str(upload.local), bucket, upload.key, **extra)
+                return
+            except Exception as exc:  # noqa: BLE001 - retry decision below
+                if not is_transient(exc) or attempt == UPLOAD_ATTEMPTS:
+                    raise
+                wait = min(60, 2 ** attempt)
+                why = status_of(exc) or type(exc).__name__
+                print(f"  retry {upload.key} after {why} "
+                      f"({attempt}/{UPLOAD_ATTEMPTS - 1}, {wait}s)")
+                time.sleep(wait)
 
     failures: list[str] = []
     done = 0
@@ -287,6 +406,74 @@ def upload_all(session, bucket: str, uploads: list[Upload]) -> list[str]:
             if done % PROGRESS_EVERY == 0 or done == total:
                 print(f"  {done}/{total} done", flush=True)
     return failures
+
+
+def pending_sync_changes(path: Path | None = None,
+                         state_path: Path | None = None) -> list[str]:
+    """Reasons the build in publish_dir must not be published.
+
+    The build's report (build/sync-collections.json) must exist, and every
+    collection in it must match sync/state.json as it is now: the same
+    collections, item digests and source_updated. A build made before a
+    newer sync commit was pulled fails this, as does a build with items the
+    state has not recorded."""
+    import json
+    path = path or ROOT / "build" / "sync-collections.json"
+    state_path = state_path or ROOT / "sync" / "state.json"
+    if not path.exists():
+        return [f"{path.name} is missing; run tools/build.py"]
+    if not state_path.exists():
+        return [f"{state_path} is missing"]
+    import hashlib
+    fp = path.parent / "state.sha256"
+    now = hashlib.sha256(state_path.read_bytes()).hexdigest()
+    if not fp.exists() or fp.read_text().strip() != now:
+        return ["the build was made from another sync/state.json; rebuild"]
+    changes = json.loads(path.read_text())
+    full = json.loads(state_path.read_text())
+    state = full["collections"]
+    out = []
+    table = path.parent / "catalog" / "checksums.parquet"
+    want = full.get("checksums_digest")
+    if want and (not table.exists() or hashlib.sha256(table.read_bytes()).hexdigest() != want):
+        out.append("checksums.parquet differs from the table sync/state.json records")
+    for c in sorted(set(changes) | set(state)):
+        ch, st = changes.get(c), state.get(c)
+        if ch is None or st is None:
+            out.append(f"{c}: in {'the state' if ch is None else 'the build'} only")
+        elif ch.get("items_digest") != st.get("items_digest"):
+            out.append(f"{c}: items differ from the state")
+        elif ch.get("source_updated") != st.get("source_updated"):
+            out.append(f"{c}: source_updated differs from the state")
+    return out
+
+
+def missing_archives(index: dict, prefix: str, state_path: Path | None = None,
+                     fetch=None) -> list[str]:
+    """Archives sync/state.json records that the bucket lacks or has at
+    another size. The state is the record, so the check holds even when the
+    local staging directory (build/archive/) was cleaned."""
+    import json
+    state_path = state_path or ROOT / "sync" / "state.json"
+    if not state_path.exists():
+        return []
+    missing = []
+    for cid, c in sorted(json.loads(state_path.read_text())["collections"].items()):
+        for v in c.get("versions", []):
+            key = f"{prefix.rstrip('/')}/{cid}/versions/{v['label']}.parquet".lstrip("/")
+            got = index.get(key)  # (size, etag), from remote_index
+            if got is None or got[0] != int(v["file:size"]):
+                missing.append(key)
+            elif fetch is not None:
+                # Same size is not the same bytes: check the digest too.
+                try:
+                    data = fetch(f"{cid}/versions/{v['label']}.parquet")
+                except Exception as exc:  # noqa: BLE001 - unreadable is not verified
+                    missing.append(f"{key} (unreadable: {exc})")
+                    continue
+                if "1220" + hashlib.sha256(data).hexdigest() != v["file:checksum"]:
+                    missing.append(f"{key} (bytes differ from the recorded checksum)")
+    return missing
 
 
 def main() -> int:
@@ -314,6 +501,17 @@ def main() -> int:
         print("\nEdit write_prefix and public_base, then see SETUP.md.")
         return 1
 
+    # This repository: a build whose items differ from sync/state.json would
+    # replace a published item index without archiving it. Only
+    # tools/sync.py prepare may fold such a change into the state.
+    pending = pending_sync_changes()
+    if pending:
+        print("the build does not match sync/state.json:\n  "
+              + "\n  ".join(pending) + "\nRebuild after pulling main. If "
+              "items changed, let the sync workflow publish them: it "
+              "archives the outgoing indexes first.", file=sys.stderr)
+        return 1
+
     bucket, prefix = split_s3_uri(config["write_prefix"])
     uploads = collect_uploads(config)
     if not uploads:
@@ -322,6 +520,21 @@ def main() -> int:
         return 1
 
     index = {} if args.force else remote_index(bucket, prefix, config)
+    if args.confirm:
+        # This repository: never replace an index before its archive landed.
+        idx = index if index else remote_index(bucket, prefix, config)
+        def fetch(rel: str) -> bytes:
+            import urllib.request
+            with urllib.request.urlopen(f"{config['public_base'].rstrip('/')}/{rel}",
+                                        timeout=120) as resp:
+                return resp.read()
+        missing = missing_archives(idx, prefix, fetch=fetch)
+        if missing:
+            print("these archives that sync/state.json records are not in "
+                  "the bucket:\n  " + "\n  ".join(missing) + "\nRun "
+                  "tools/upload_data.py --confirm first, or see README.md "
+                  "on recovery.", file=sys.stderr)
+            return 1
     changed = [u for u in uploads if args.force or not is_unchanged(u, index)]
 
     print(f"publish_dir: {config['publish_dir']}/")
@@ -351,7 +564,17 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - stop before any upload
         sys.exit(f"cannot build an AWS session: {exc}")
 
-    failed = upload_all(session, bucket, changed)
+    # Data and images first, the JSON and Markdown that point at them last,
+    # so a reader never gets metadata whose checksums name bytes not yet
+    # uploaded. Metadata waits until every data upload has succeeded.
+    meta = [u for u in changed if u.local.suffix in (".json", ".md")]
+    data = [u for u in changed if u.local.suffix not in (".json", ".md")]
+    failed = upload_all(session, bucket, data, config)
+    if failed:
+        print(f"{len(failed)} data upload(s) failed; metadata not uploaded",
+              file=sys.stderr)
+    else:
+        failed = upload_all(session, bucket, meta, config)
     if failed:
         print(f"\n{len(failed)} of {len(changed)} file(s) failed:",
               file=sys.stderr)

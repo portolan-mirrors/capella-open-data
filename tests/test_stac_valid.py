@@ -22,6 +22,35 @@ validator = shutil.which("stac-node-validator")
 if validator is None:
     raise SystemExit(f"stac-node-validator is not installed; run: {INSTALL}")
 
+def run_batches(validator: str, paths: list[str], batch: int = 2000,
+                runner=subprocess.run) -> int:
+    """Validate in batches, which keep each command line under the kernel's
+    argument limit (the catalog has over 12,000 STAC objects). Every batch
+    runs, and any failing batch fails the whole run."""
+    code = 0
+    for i in range(0, len(paths), batch):
+        code = runner([validator, *paths[i:i + batch]]).returncode or code
+    return code
+
+
+# Self-check of the batching, with a fake runner: three paths in batches of
+# two, the first batch failing.
+_calls: list[list[str]] = []
+
+
+class _Done:
+    def __init__(self, code):
+        self.returncode = code
+
+
+def _fake(cmd):
+    _calls.append(cmd[1:])
+    return _Done(1 if len(_calls) == 1 else 0)
+
+
+if run_batches("v", ["a", "b", "c"], 2, _fake) != 1 or _calls != [["a", "b"], ["c"]]:
+    raise SystemExit(f"error  batching is broken: {_calls}")
+
 config = load_config()
 base = ROOT / config["publish_dir"]
 paths: list[str] = []
@@ -41,4 +70,4 @@ for path in sorted(base.rglob("*.json")):
 if not paths:
     raise SystemExit(f"no STAC objects found in {config['publish_dir']}/")
 
-raise SystemExit(subprocess.run([validator, *paths]).returncode)
+raise SystemExit(run_batches(validator, paths))

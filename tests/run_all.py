@@ -13,7 +13,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 TESTS = [
-    "test_setup.py",       # delete this one once setup is done
+    "test_build.py",
+    "test_build_indexes.py",
+    "test_item_indexes.py",
+    "test_query_fences.py",
+    "test_sync.py",
+    "test_checksums.py",
+    "test_thumb_frame.py",
     "test_links.py",
     "test_publish.py",
     "test_upload_data.py",

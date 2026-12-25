@@ -3,15 +3,23 @@
 # Everything under publish_dir is synced 1:1 to write_prefix. Data files are
 # never placed under publish_dir, so they cannot be published by accident.
 #
-# TODO(setup): replace the three sentinel values below. tools/publish.py
-# refuses to upload while any of them is unchanged.
+# This repository publishes build/catalog/, which tools/build.py generates
+# from catalog/ (tracked metadata and docs) and the upstream STAC. Data stays
+# in Capella's bucket. The derived files in build/catalog/ (items.parquet,
+# footprints.pmtiles) are small and are published with the metadata.
 
-# The S3 URI uploads are written to. Copy it from your storage provider.
-write_prefix: s3://EXAMPLE-BUCKET/EXAMPLE-PREFIX
+# The S3 URI uploads are written to: the real bucket behind Source
+# Cooperative, as portolan-mirrors/firms-catalog writes it. CI reaches it with
+# the org-wide OIDC role (arn:aws:iam::939788573396:role/source-coop-portolan-mirrors)
+# and the default AWS endpoint. A maintainer with source-coop CLI credentials
+# writes through the gateway instead: set PUBLISH_WRITE_PREFIX to
+# s3://portolan-mirrors/capella-open-data and PUBLISH_ENDPOINT_URL to
+# https://data.source.coop (see README.md). Both doors reach the same bytes.
+write_prefix: s3://us-west-2.opendata.source.coop/portolan-mirrors/capella-open-data
 
 # The public base URL that serves write_prefix. Every href in the catalog is
 # built from this, so it goes in the STAC JSON and write_prefix does not.
-public_base: https://example.invalid/EXAMPLE-PREFIX
+public_base: https://data.source.coop/portolan-mirrors/capella-open-data
 
 region: us-west-2
 
@@ -22,7 +30,7 @@ region: us-west-2
 
 # The directory that IS the published catalog, synced 1:1 to write_prefix.
 # Nothing outside it is ever uploaded.
-publish_dir: catalog
+publish_dir: build/catalog
 
 # The staging directory that holds data files, read by tools/upload_data.py.
 # Optional. Leave it commented out if you stage no data. tools/publish.py
@@ -30,4 +38,6 @@ publish_dir: catalog
 # Data files are too large for git, so keep this directory out of the
 # repository or ignored by it. Only the suffixes in PUBLISHABLE_SUFFIXES
 # upload. See the allow-list in tools/upload_data.py.
-# data_dir: ../catalog-staging
+# tools/sync.py stages archived item indexes (<collection>/versions/) here,
+# and the sync workflow uploads them before it publishes the metadata.
+data_dir: build/archive
