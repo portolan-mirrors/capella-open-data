@@ -12,7 +12,7 @@ modes, as SLC, GEO, GEC, SICD, SIDD and CPHD products. The catalog publishes
 to [Source Cooperative](https://source.coop/portolan-mirrors/capella-open-data)
 at `https://data.source.coop/portolan-mirrors/capella-open-data/catalog.json`.
 
-The imagery (32.6 TB) stays in Capella's public bucket. The catalog links to
+The imagery stays in Capella's public bucket (32.5 TB of product files on 2026-12-24, TileDB arrays aside). The catalog links to
 it in place. This mirror hosts the STAC JSON, one stac-geoparquet item index
 per collection, footprint tiles, styles, thumbnails and docs. The data is
 licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) by Capella
