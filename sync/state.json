@@ -1,11 +1,11 @@
 {
-  "checksums_digest": "64e6bc004bd937e7c41546394055c09f119c71b34f59df49e326b7d6814f9dcb",
+  "checksums_digest": "6b467fbdda35bee6484b7ea1654a333575bdc7c6d3a68e4502193525e72652b6",
   "collections": {
     "capella-sar-2021": {
       "items": 590,
-      "items_digest": "3b18e44da512a1088a3d08b3a2537f732ffaea20807cc47398988f5cf83a54c6",
-      "source_updated": "2026-12-31T07:08:11Z",
-      "updated": "2026-12-31T14:55:34Z",
+      "items_digest": "8bdcf32d99152a9cfc6e2d8212f89e44231ba51901ce9a093dce49a23119c32b",
+      "source_updated": "2027-01-01T07:08:57Z",
+      "updated": "2027-01-01T15:23:05Z",
       "versions": [
         {
           "file:checksum": "122005548b17fcc6294793d74d847cd4818ccc7a0be5d9afb2a2e1598fad8c506e9a",
@@ -41,6 +41,13 @@
           "items": 590,
           "label": "2026-12-30",
           "replaced": "2026-12-31T14:55:34Z"
+        },
+        {
+          "file:checksum": "1220b5db7e54ea887883e344698cf83b7dc8f2c3d63114f6e13901b7f91b2f65868b",
+          "file:size": 347745,
+          "items": 590,
+          "label": "2026-12-31",
+          "replaced": "2027-01-01T15:23:05Z"
         }
       ]
     },
@@ -80,5 +87,5 @@
       "versions": []
     }
   },
-  "upstream_digest": "7f4477fa04967cfccb744227e9b33e6a994ecd003388423f7076010c0969f5f8"
+  "upstream_digest": "9afac5ce48862c824bd69fc5612d42d764d700f4ac2fa3e57a1c99ce3068ae2f"
 }
